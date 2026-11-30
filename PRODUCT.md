@@ -20,7 +20,7 @@ The product keeps agent activity legible: tools, progress, approvals, memory, an
 
 ## Operating Context
 
-Users run HelloChusquis in the terminal, an authenticated web interface, or through the REST API. The web workspace combines chat, provider/model selection, voice controls, command actions, appearances, approvals, and a local plugin/skill/MCP marketplace.
+Users run HelloChusquis in the terminal, an authenticated web interface, or through the REST API. The web interface opens on a workspace shell — the main work menu — that surfaces chat, provider/model status, session history, and the single **Open agent** action, and that hands off to the chat surface with its provider sidebar, voice controls, command actions, approvals, and the local plugin/skill/MCP marketplace. The interface ships in exactly two appearances, Black and White.
 
 ## Capabilities and Constraints
 
@@ -35,11 +35,12 @@ Users run HelloChusquis in the terminal, an authenticated web interface, or thro
 - Supplied primary logo is the authoritative brand mark.
 - Brand voice is direct, local, technical, practical, and controlled.
 - The existing dark amber terminal identity is being replaced for this redesign rather than extended.
+- The amber brand colour is retained and reserved for the single primary action.
 
 ## Evidence on Hand
 
 - README.md documents the terminal, web, API, integrations, memory, approvals, and safety model.
-- web/index.html is the runnable landing, chat, settings, command palette, and marketplace surface.
+- web/index.html is the runnable workspace shell, chat, command palette, and marketplace surface.
 - web/assets/logo-primary.png is the supplied primary logo.
 - The marketplace catalog is sourced from core/marketplace_catalog.json and currently contains 33 items.
 
