@@ -119,6 +119,7 @@ Usage:
   hellochusquis api              Launch REST API
   hellochusquis telegram         Chat from Telegram (needs bot token)
   hellochusquis config           Edit configuration
+  hellochusquis config --terminal  Edit configuration in the terminal
   hellochusquis setup            Run setup wizard
   hellochusquis status           Show local readiness summary
   hellochusquis doctor           Check providers & dependencies
@@ -140,6 +141,7 @@ Flags:
   --show             Show current config (masked keys)
   --api-keys         Edit API keys only
   --providers        Edit providers only
+  --terminal         Use the terminal configuration editor (with config)
   --port PORT        Port for web/api (default: 8080 api / 7272 web)
   --host HOST        Host for web/api (default: 127.0.0.1)
   --contracts        Verify bundled integration contracts offline (with doctor)
@@ -167,6 +169,7 @@ def main():
     parser.add_argument("--show", action="store_true", help="Show current config")
     parser.add_argument("--api-keys", action="store_true", help="Edit API keys only")
     parser.add_argument("--providers", action="store_true", help="Edit providers only")
+    parser.add_argument("--terminal", action="store_true", help="Use the terminal configuration editor")
     parser.add_argument("--login", type=str, default=None, metavar="PROVIDER", help="Login to an OAuth provider via browser (copilot, qwen)")
     parser.add_argument("--quick", action="store_true", help="Quick setup with OpenRouter only")
     parser.add_argument("--full", action="store_true", help="Full setup wizard with all providers")
@@ -176,12 +179,15 @@ def main():
     parser.add_argument("--live", action="store_true", help="Ping each provider endpoint (with doctor)")
     parser.add_argument("--no-browser", action="store_true", help="Don't auto-open the browser (with web)")
     parser.add_argument("--reingest", action="store_true", help="Force knowledge reingest (with knowledge)")
+    parser.add_argument("--overwrite", action="store_true", help="Replace an existing generated tool (with build-tool)")
     parser.add_argument("--role", type=str, default="operator", help="Role for 'users add' (viewer, operator, owner)")
     parser.add_argument("--token", type=str, default=None, help="Telegram bot token")
     parser.add_argument("--allow", type=str, default=None, help="Telegram chat IDs, comma-separated")
     parser.add_argument("--help", action="store_true", dest="show_help", help="Show help message")
     parser.add_argument("--version", action="store_true", help="Show version and exit")
-    args = parser.parse_args()
+    # Intermixed: `build-tool spec.json --overwrite` must parse like
+    # `build-tool --overwrite spec.json`.
+    args = parser.parse_intermixed_args()
 
     # Handle --help
     if args.show_help:
@@ -263,24 +269,30 @@ def main():
             return 1
         description = " ".join(args.args[1:]) or f"{source} API integration"
         if source.startswith(("http://", "https://")) or Path(source).suffix in (".json", ".yaml", ".yml"):
-            ok = tool_builder.synthesize_from_openapi(source)
+            ok = tool_builder.synthesize_from_openapi(source, overwrite=args.overwrite)
         else:
             ok = tool_builder.synthesize_basic_tool(source, description)
         return 0 if ok else 1
 
     if args.command == "setup":
-        from core.setup import run_quick_setup, run_setup
         if args.full:
+            from core.setup import run_setup
             run_setup()
         else:
-            run_quick_setup()
+            from web.setup import run_setup_frontend
+            run_setup_frontend()
         return
 
     if args.command == "config":
-        from core.setup import show_config, edit_config, ensure_config
+        from core.setup import show_config, edit_config
 
         if args.show:
             show_config()
+            return
+
+        if not args.terminal:
+            from web.setup import run_setup_frontend
+            run_setup_frontend()
             return
 
         section = None
