@@ -65,6 +65,12 @@
     .field { margin: 0 0 21px; }
     label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 650; }
     .hint { margin: 7px 0 0; color: var(--quiet); font-size: 13px; line-height: 1.5; }
+    .configured-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #262b34; }
+    .configured-row:last-child { border-bottom: 0; }
+    .configured-name { flex: 1; min-width: 0; }
+    .configured-name strong { display: block; font-size: 14px; }
+    .configured-name span { color: var(--quiet); font-size: 12px; }
+    .configured-row button { padding: 6px 12px; font-size: 12px; }
     select, input {
       width: 100%;
       min-height: 48px;
@@ -179,9 +185,54 @@
         <p class="hint">Pick a suggestion or enter a model ID from your provider.</p>
       </div>
 
-      <button class="primary" type="submit" id="save">Save and start</button>
+      <div class="field-row">
+        <div class="field">
+          <label for="base-url">Base URL override</label>
+          <input id="base-url" name="base_url" maxlength="2048" placeholder="Optional custom endpoint">
+        </div>
+        <div class="field">
+          <label for="priority">Priority</label>
+          <input id="priority" name="priority" type="number" min="0" max="1000" value="">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="hf-token">Hugging Face token (optional)</label>
+        <div class="field-row">
+          <input id="hf-token" name="hf_token" type="password" autocomplete="new-password" spellcheck="false" maxlength="10000" placeholder="hf_... for private/gated datasets">
+          <button class="secondary" type="button" id="save-hf-token">Save token</button>
+        </div>
+        <p class="hint" id="hf-hint">Saved on this device with owner-only permissions. Never sent to the model.</p>
+      </div>
+
+      <button class="primary" type="submit" id="save">Save provider</button>
       <p id="message" role="status" aria-live="polite"></p>
     </form>
+
+    <section class="setup-card" id="configured-card">
+      <h2 class="card-heading">Configured providers</h2>
+      <div id="configured-list"></div>
+    </section>
+
+    <section class="setup-card" id="settings-card">
+      <h2 class="card-heading">Runtime settings</h2>
+      <form id="settings-form">
+        <div class="field-row">
+          <div class="field"><label for="timeout">Timeout (s)</label><input id="timeout" type="number" min="1" max="600"></div>
+          <div class="field"><label for="retries">Max retries</label><input id="retries" type="number" min="0" max="20"></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label for="reset-hours">Reset hours</label><input id="reset-hours" type="number" min="0" max="168"></div>
+          <div class="field"><label for="memory-days">Memory days</label><input id="memory-days" type="number" min="1" max="3650"></div>
+        </div>
+        <div class="field">
+          <label for="thinking">Thinking</label>
+          <select id="thinking"><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select>
+        </div>
+        <button class="secondary" type="submit">Save settings</button>
+        <p class="hint" id="settings-message" role="status" aria-live="polite"></p>
+      </form>
+    </section>
 
     <p class="privacy"><strong>Private by default.</strong> Setup listens only on this device. Existing providers and settings are kept when you add another. Use <code>hellochusquis config --terminal</code> for custom endpoints.</p>
     <footer id="provider-count"></footer>
@@ -195,6 +246,9 @@
     const keyHint = document.querySelector("#key-hint");
     const modelInput = document.querySelector("#model");
     const modelsList = document.querySelector("#models");
+    const baseUrlInput = document.querySelector("#base-url");
+    const priorityInput = document.querySelector("#priority");
+    const hfInput = document.querySelector("#hf-token");
     const message = document.querySelector("#message");
     const saveButton = document.querySelector("#save");
     let catalog = [];
@@ -225,8 +279,10 @@
       modelsList.replaceChildren();
       modelInput.value = "";
       modelInput.placeholder = provider ? "Enter a model ID" : "Choose a provider first";
-      const configured = provider && state.configured_providers.find(item => item.base_url === provider.base_url);
+      const configured = provider && state.configured_providers.find(item => item.name === provider.name);
       const hasSavedKey = Boolean(configured && configured.key_configured);
+      baseUrlInput.value = configured ? configured.base_url : "";
+      priorityInput.value = configured ? configured.priority : "";
       keyField.classList.toggle("hidden", Boolean(provider && !provider.requires_key));
       keyInput.required = Boolean(provider && provider.requires_key && !hasSavedKey);
       keyHint.textContent = hasSavedKey
@@ -284,14 +340,109 @@
         await api("/api/save", {
           provider: provider.name,
           api_key: keyInput.value,
-          model: modelInput.value.trim()
+          model: modelInput.value.trim(),
+          base_url: baseUrlInput.value.trim(),
+          priority: priorityInput.value === "" ? null : Number(priorityInput.value),
+          hf_token: hfInput.value
         });
-        document.querySelector("#setup-form").innerHTML =
-          '<h2 class="card-heading">You are ready.</h2><p>Your provider and model are saved on this device. Return to the terminal to start HelloChusquis.</p>';
-        showMessage("Configuration saved.", "success");
+        state = await api("/api/state");
+        renderConfigured();
+        showMessage("Provider saved.", "success");
       } catch (error) {
         showMessage(error.message, "error");
         saveButton.disabled = false;
+      }
+    });
+
+    function renderConfigured() {
+      const list = document.querySelector("#configured-list");
+      list.replaceChildren();
+      const items = state.configured_providers || [];
+      if (!items.length) {
+        list.innerHTML = '<p class="hint">No providers configured yet.</p>';
+        return;
+      }
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.className = "configured-row";
+        const info = document.createElement("div");
+        info.className = "configured-name";
+        const title = document.createElement("strong");
+        title.textContent = item.name;
+        const detail = document.createElement("span");
+        detail.textContent = `${item.model || "no model"} · ${item.base_url}`;
+        info.append(title, detail);
+        const edit = document.createElement("button");
+        edit.className = "secondary";
+        edit.type = "button";
+        edit.textContent = "Edit";
+        edit.addEventListener("click", () => {
+          providerSelect.value = item.name;
+          modelInput.value = item.model;
+          keyInput.value = "";
+          updateProvider();
+          providerSelect.scrollIntoView({ behavior: "smooth", block: "center" });
+          showMessage("Editing " + item.name + ". Leave the key blank to keep it.");
+        });
+        const remove = document.createElement("button");
+        remove.className = "secondary";
+        remove.type = "button";
+        remove.textContent = "Delete";
+        remove.addEventListener("click", async () => {
+          if (!confirm(`Remove ${item.name}?`)) return;
+          try {
+            await api("/api/delete", { name: item.name });
+            state = await api("/api/state");
+            renderConfigured();
+            showMessage(item.name + " removed.", "success");
+          } catch (error) {
+            showMessage(error.message, "error");
+          }
+        });
+        row.append(info, edit, remove);
+        list.append(row);
+      }
+    }
+
+    function fillSettings() {
+      const s = state.settings || {};
+      document.querySelector("#timeout").value = s.timeout_seconds ?? 15;
+      document.querySelector("#retries").value = s.max_retries ?? 3;
+      document.querySelector("#reset-hours").value = s.provider_reset_hours ?? 1;
+      document.querySelector("#memory-days").value = s.memory_retention_days ?? 30;
+      document.querySelector("#thinking").value = s.thinking || "auto";
+    }
+
+    document.querySelector("#save-hf-token").addEventListener("click", async () => {
+      const value = hfInput.value.trim();
+      if (!value) return showMessage("Enter a Hugging Face token.", "error");
+      try {
+        await api("/api/hf-token", { token: value });
+        hfInput.value = "";
+        document.querySelector("#hf-hint").textContent = "Token saved on this device.";
+        showMessage("Hugging Face token saved.", "success");
+      } catch (error) {
+        showMessage(error.message, "error");
+      }
+    });
+
+    document.querySelector("#settings-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      const note = document.querySelector("#settings-message");
+      try {
+        await api("/api/settings", {
+          timeout_seconds: Number(document.querySelector("#timeout").value),
+          max_retries: Number(document.querySelector("#retries").value),
+          provider_reset_hours: Number(document.querySelector("#reset-hours").value),
+          memory_retention_days: Number(document.querySelector("#memory-days").value),
+          thinking: document.querySelector("#thinking").value
+        });
+        state = await api("/api/state");
+        note.textContent = "Settings saved.";
+        note.className = "hint";
+      } catch (error) {
+        note.textContent = error.message;
+        note.className = "error";
       }
     });
 
@@ -316,7 +467,12 @@
       document.querySelector("#provider-count").textContent = result.configured_count
         ? `${result.configured_count} provider${result.configured_count === 1 ? "" : "s"} configured. Save another to add it without replacing the rest.`
         : "Your first provider is all you need to get started.";
+      if (result.hf_token_configured) {
+        document.querySelector("#hf-hint").textContent = "Token already saved on this device. Leave blank to keep it.";
+      }
       updateProvider();
+      renderConfigured();
+      fillSettings();
     }).catch(error => showMessage(error.message, "error"));
   </script>
 </body>

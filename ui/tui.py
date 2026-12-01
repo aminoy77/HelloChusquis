@@ -24,6 +24,8 @@ from textual.widgets import (
 from rich.spinner import Spinner as RichSpinner
 from rich.text import Text
 
+from tools.browser import browser_control_prompt
+
 # ─── Palette ───
 AMBER = "#f5a623"
 GREEN = "#5eb97e"
@@ -58,6 +60,25 @@ Screen {
     scrollbar-size: 0 0;
 }
 
+MessageActions {
+    height: auto;
+    padding-left: 2;
+}
+
+MessageActions .msg-action {
+    min-width: 3;
+    width: 3;
+    height: 1;
+    padding: 0;
+    background: transparent;
+    border: none;
+    color: #8a8f9a;
+}
+
+MessageActions .msg-action:hover {
+    color: #f5a623;
+}
+
 #bottom {
     height: auto;
     dock: bottom;
@@ -68,6 +89,34 @@ Screen {
     background: #111318;
     border-top: tall #2a2d34;
     padding: 0 1;
+}
+
+#input-area.slash-open {
+    height: auto;
+}
+
+#slash-menu {
+    display: none;
+    height: auto;
+    max-height: 9;
+    overflow-y: auto;
+    background: #111318;
+    border-top: tall #f5a623;
+    padding: 0 1;
+}
+
+#input-area.slash-open #slash-menu {
+    display: block;
+}
+
+.slash-row {
+    height: 1;
+    color: #cfc9bc;
+}
+
+.slash-row.selected {
+    background: #f5a623;
+    color: #121316;
 }
 
 #input-area ChatInput {
@@ -301,6 +350,7 @@ class CommandPalette(Widget):
             ("status", "Provider Status", "Show provider status and latency"),
             ("clear", "Clear History", "Clear conversation history"),
             ("help", "Show Help", "Display available commands"),
+            ("capabilities", "Capabilities", "List tools, skills and plugins"),
             ("web", "Web UI", "Launch web interface on localhost:8000"),
             ("config", "Config", "Open configuration wizard"),
             ("plan", "Plan Task", "Generate execution plan for complex task"),
@@ -536,6 +586,21 @@ class ChatInput(TextArea):
         )
 
     async def _on_key(self, event) -> None:
+        app = self.app
+        if getattr(app, "_slash_items", None):
+            if event.key == "down":
+                event.stop(); event.prevent_default(); app._slash_move(1); return
+            if event.key == "up":
+                event.stop(); event.prevent_default(); app._slash_move(-1); return
+            if event.key == "enter":
+                event.stop(); event.prevent_default(); app._slash_select(); return
+            if event.key == "escape":
+                event.stop(); event.prevent_default(); app._hide_slash(); return
+        if event.key == "escape":
+            event.stop()
+            event.prevent_default()
+            self.app.action_cancel()
+            return
         if event.key == "enter":
             event.stop()
             event.prevent_default()
@@ -550,6 +615,47 @@ class ChatInput(TextArea):
             return
         await super()._on_key(event)
 
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        # Typing "/" opens a filtered list of every tool, skill and plugin.
+        render = getattr(self.app, "_render_slash", None)
+        if callable(render):
+            render(self.text)
+
+
+class MessageActions(Horizontal):
+    """Icon-only actions shown under every agent reply."""
+
+    def __init__(self, text: str, **kwargs):
+        super().__init__(**kwargs)
+        self._text = text
+
+    def compose(self) -> ComposeResult:
+        yield Button("⧉", id="copy", classes="msg-action", tooltip="Copiar")
+        yield Button("👍", id="like", classes="msg-action", tooltip="Feedback positivo")
+        yield Button("👎", id="dislike", classes="msg-action", tooltip="Feedback negativo")
+        yield Button("↩", id="reply", classes="msg-action", tooltip="Responder")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        app = self.app
+        action = event.button.id
+        if action == "copy":
+            try:
+                import subprocess
+                subprocess.run(["pbcopy"], input=self._text, text=True, check=True)
+                app._add_system_msg("Copiado al portapapeles")
+            except Exception:
+                app._add_system_msg("No se pudo copiar")
+        elif action == "like":
+            app._add_system_msg("👍 Feedback positivo registrado")
+        elif action == "dislike":
+            app._add_system_msg("👎 Feedback negativo registrado")
+        elif action == "reply":
+            box = app.query_one("#input", ChatInput)
+            quote = "\n".join("> " + line for line in self._text[:300].splitlines())
+            box.insert(quote + "\n\n")
+            box.focus()
+
 
 class InputArea(Widget):
     """Bottom input area — bigger box."""
@@ -563,6 +669,7 @@ class InputArea(Widget):
     """
 
     def compose(self) -> ComposeResult:
+        yield Static(id="slash-menu", classes="slash-menu")
         yield ChatInput(id="input")
 
 
@@ -596,6 +703,10 @@ class HelloChusquisTUI(App):
         self._processing = False
         self._palette_open = False
         self._cancel_requested = False
+        self._slash_items = []
+        self._slash_index = 0
+        self._web_proc = None
+        self._web_port = None
         providers = self._configured_providers()
         initial = next(iter(sorted(providers, key=lambda item: item.get("priority", 0))), {})
         self._selected_provider = initial.get("name", "")
@@ -681,8 +792,9 @@ class HelloChusquisTUI(App):
         self._update_topbar()
 
     def _add_agent_msg(self, text: str):
-        self.query_one("#messages", MessageLog).add(
-            Static(self._label("agent", GREEN) + Text(text)))
+        log = self.query_one("#messages", MessageLog)
+        log.add(Static(self._label("agent", GREEN) + Text(text)))
+        log.add(MessageActions(text))
         self._msg_count += 1
         self._update_topbar()
 
@@ -690,6 +802,7 @@ class HelloChusquisTUI(App):
         log = self.query_one("#messages", MessageLog)
         log.add(Static(self._label("agent", GREEN)))
         log.add(Markdown(text))
+        log.add(MessageActions(text))
         self._msg_count += 1
         self._update_topbar()
 
@@ -727,13 +840,128 @@ class HelloChusquisTUI(App):
         t = Text()
         t.append(" Commands\n", style=f"bold {AMBER}")
         t.append(" │ /help      Show this help\n", style="dim")
+        t.append(" │ /          List tools, skills and plugins\n", style="dim")
+        t.append(" │ /web       Start web UI and open browser\n", style="dim")
         t.append(" │ /status    Provider status\n", style="dim")
         t.append(" │ /clear     Clear history\n", style="dim")
         t.append(" │ /plan      Force plan: /plan <task>\n", style="dim")
+        t.append(" │ /browser-control  Force real browser: /browser-control <task>\n", style="dim")
         t.append(" │ remember … Save a fact: remember my editor is vim\n", style="dim")
         t.append(" │ forget …   Drop memories matching a key\n", style="dim")
         t.append(" │ exit       Exit\n", style="dim")
         self.query_one("#messages", MessageLog).add(Static(t))
+
+    def _add_capabilities(self):
+        """`/`: show everything the agent can call, so nothing stays hidden."""
+        if not self.agent:
+            self._add_error("No agent configured.")
+            return
+        tools = [t.get("function", {}) for t in getattr(self.agent, "tools_schema", [])]
+        skills = [s["name"] for s in self.agent.skills.list_skills()]
+        plugins = [p.get("name", "?") for p in getattr(self.agent, "plugins", [])]
+        t = Text()
+        t.append(" Toolbox\n", style=f"bold {AMBER}")
+        t.append(f" │ Tools ({len(tools)}): {', '.join(x.get('name','?') for x in tools)}\n", style="dim")
+        t.append(f" │ Skills ({len(skills)}): {', '.join(skills) or 'none'}\n", style="dim")
+        t.append(f" │ Plugins ({len(plugins)}): {', '.join(plugins) or 'none'}\n", style="dim")
+        t.append(" │ Usa `skill show <name>` para leer una skill.\n", style="dim")
+        self.query_one("#messages", MessageLog).add(Static(t))
+
+    def _slash_catalog(self):
+        """All tools, skills and plugins as (label, insertion) pairs."""
+        items = []
+        if self.agent:
+            for tool in getattr(self.agent, "tools_schema", []):
+                name = tool.get("function", {}).get("name", "?")
+                items.append((f"⚙ {name}  tool", name + " "))
+            for s in self.agent.skills.list_skills():
+                name = s["name"]
+                items.append((f"★ {name}  skill",
+                              "/browser-control " if name == "browser-control"
+                              else f"skill show {name} "))
+            for p in getattr(self.agent, "plugins", []):
+                name = p.get("name", "?")
+                items.append((f"◈ {name}  plugin", name + " "))
+        return items
+
+    def _render_slash(self, text: str):
+        menu = self.query_one("#slash-menu", Static)
+        area = self.query_one(InputArea)
+        if (not text.startswith("/") or " " in text or not self.agent):
+            area.remove_class("slash-open")
+            self._slash_items = []
+            return
+        q = text[1:].lower()
+        matches = [(label, ins) for label, ins in self._slash_catalog()
+                   if q in label.lower()]
+        matches.sort(key=lambda x: not x[0].lower().split(" ", 1)[1].startswith(q))
+        self._slash_items = matches[:9]  # shortcut: 9 rows max; paginate if catalogs grow
+        self._slash_index = 0
+        t = Text()
+        for i, (label, _) in enumerate(self._slash_items):
+            t.append(("▸ " if i == 0 else "  ") + label + "\n",
+                     style=f"bold {AMBER}" if i == 0 else "dim")
+        menu.update(t)
+        area.add_class("slash-open")
+
+    def _hide_slash(self):
+        self.query_one(InputArea).remove_class("slash-open")
+        self._slash_items = []
+
+    def _slash_move(self, delta: int):
+        if not self._slash_items:
+            return
+        self._slash_index = max(0, min(len(self._slash_items) - 1,
+                                       self._slash_index + delta))
+        menu = self.query_one("#slash-menu", Static)
+        t = Text()
+        for i, (label, _) in enumerate(self._slash_items):
+            t.append(("▸ " if i == self._slash_index else "  ") + label + "\n",
+                     style=f"bold {AMBER}" if i == self._slash_index else "dim")
+        menu.update(t)
+        log = self.query_one("#messages", MessageLog)
+        log.scroll_end(animate=False)
+
+    def _slash_select(self):
+        if not self._slash_items:
+            return
+        insertion = self._slash_items[self._slash_index][1]
+        self._hide_slash()
+        box = self.query_one("#input", ChatInput)
+        box.clear()
+        box.insert(insertion)
+        box.focus()
+
+    def start_web(self):
+        """Launch the real web UI (`cli.py web`) and open it in a browser."""
+        if self._web_proc and self._web_proc.poll() is None:
+            self._add_system_msg(f"Web ya activa: http://127.0.0.1:{self._web_port}")
+            return
+        import socket
+        import subprocess
+        import sys
+        from pathlib import Path
+        from cli import _open_browser, pick_free_port
+
+        root = Path(__file__).resolve().parents[1]
+        port = 7272
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", port))
+            probe.close()
+        except OSError:
+            probe.close()
+            port = pick_free_port("127.0.0.1")
+        self._web_port = port
+        self._web_proc = subprocess.Popen(
+            [sys.executable, str(root / "cli.py"), "web", "--no-browser",
+             "--port", str(port)],
+            cwd=str(root), stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+        )
+        # Give uvicorn a second to bind before pointing the browser at it.
+        time.sleep(1)
+        _open_browser("127.0.0.1", port)
+        self._add_system_msg(f"Web iniciada: http://127.0.0.1:{port}")
 
     def _add_status(self):
         if not self.agent:
@@ -742,7 +970,10 @@ class HelloChusquisTUI(App):
         t = Text()
         t.append(" Provider Status\n", style=f"bold {AMBER}")
         try:
-            statuses = self.agent.pool.status()
+            try:
+                statuses = self.agent.pool.status(live=True)
+            except TypeError:
+                statuses = self.agent.pool.status()
             for p in statuses:
                 color = GREEN if p["status"] == "ready" else RED
                 t.append(" │ ● ", style=color)
@@ -800,14 +1031,10 @@ class HelloChusquisTUI(App):
             self.action_clear()
         elif cmd_id == "help":
             self._add_help()
+        elif cmd_id == "capabilities":
+            self._add_capabilities()
         elif cmd_id == "web":
-            self._add_system_msg("Starting web interface...")
-            import threading
-            def run_web():
-                from web.server import app
-                import uvicorn
-                uvicorn.run(app, host="127.0.0.1", port=8000)
-            threading.Thread(target=run_web, daemon=True).start()
+            self.start_web()
         elif cmd_id == "config":
             self._open_config()
         elif cmd_id == "plan":
@@ -917,6 +1144,14 @@ class HelloChusquisTUI(App):
             self.action_quit()
             return
 
+        if text == "/web":
+            self.start_web()
+            return
+
+        if text == "/":
+            self._add_capabilities()
+            return
+
         if text == "/help":
             self._add_help()
             return
@@ -929,6 +1164,14 @@ class HelloChusquisTUI(App):
             if self.agent:
                 self.agent.history.clear()
             self._add_system_msg("History cleared.")
+            return
+
+        if text.startswith("/browser-control"):
+            task = text[len("/browser-control"):].strip()
+            if not task:
+                self._add_system_msg("Uso: /browser-control <tarea>")
+                return
+            self._run_message(browser_control_prompt(task))
             return
 
         if text.startswith("/plan "):
@@ -951,8 +1194,10 @@ class HelloChusquisTUI(App):
             elif event.key == "escape":
                 self._close_palette()
                 event.stop()
-            # enter: handled by CommandPalette.on_input_submitted (Input
-            # consumes it; handling here too would execute the command twice).
+        elif event.key == "escape":
+            # Palette closed: Esc cancels the in-flight response.
+            self.action_cancel()
+            event.stop()
 
     # ─── Agent Execution ───
     @work(thread=True)
@@ -1160,6 +1405,9 @@ class HelloChusquisTUI(App):
         self.exit()
 
     def _cleanup(self):
+        if self._web_proc and self._web_proc.poll() is None:
+            self._web_proc.terminate()
+            self._web_proc = None
         if self.agent:
             try:
                 from core.learning import save_learnings

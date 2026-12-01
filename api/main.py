@@ -15,6 +15,7 @@ from core.identity import (
     parse_role,
 )
 from core.runtime import AgentBusyError, AgentNotReadyError, AgentRuntime
+from tools.browser import browser_control_prompt
 from core.http_auth import (
     AuthMiddleware,
     SecurityHeadersMiddleware,
@@ -146,6 +147,9 @@ class ChatRequest(BaseModel):
             raise ValueError("Message cannot be empty")
         if len(v) > 20000:
             raise ValueError("Message exceeds maximum length of 20000 characters")
+        if v.startswith("/browser-control"):
+            task = v[len("/browser-control"):].strip()
+            v = browser_control_prompt(task) if task else "Uso: /browser-control <tarea>"
         return v
 
 

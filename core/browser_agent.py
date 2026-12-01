@@ -33,7 +33,7 @@ _CURSOR_OVERLAY_JS = """
     const c = document.createElement('div');
     c.id = '__hc_cursor';
     c.style.cssText = [
-      'position: fixed', 'left: -100px', 'top: -100px',
+      'position: fixed', 'left: 80px', 'top: 80px',
       'width: 26px', 'height: 26px', 'pointer-events: none',
       'z-index: 2147483647', 'opacity: 0.95',
       'filter: drop-shadow(0 0 6px rgba(245,166,35,0.9))',

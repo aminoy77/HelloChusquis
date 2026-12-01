@@ -548,21 +548,38 @@ class ProviderPool:
             response.raise_for_status()
             return response.json()
 
-    def status(self) -> List[dict]:
+    def _probe(self, provider: Provider) -> bool:
+        """Cheap live check of a provider's /models endpoint."""
+        try:
+            self._refresh_oauth_if_needed(provider)
+            with httpx.Client(timeout=httpx.Timeout(connect=2.0, read=3.0)) as client:
+                headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
+                response = client.get(f"{provider.base_url.rstrip('/')}/models", headers=headers)
+                return response.is_success
+        except Exception:
+            return False
+
+    def status(self, live: bool = False) -> List[dict]:
         """Return a summary of each provider's current state.
 
         The dict contains the name, model, readiness, average latency (ms),
-        total calls and failures.
+        total calls and failures. With ``live=True`` the endpoint is probed so
+        an unreachable provider is reported as unavailable instead of ready.
         """
         summary: List[dict] = []
         for p in self.providers:
             self._reset_if_needed(p)
+            state = "exhausted" if p.exhausted else (
+                "degraded" if p.failed_calls else "ready"
+            )
+            if live and state == "ready" and not self._probe(p):
+                state = "unavailable"
             summary.append(
                 {
                     "name": p.name,
                     "model": p.model,
                     "base_url": public_provider_base_url(p.base_url),
-                    "status": "exhausted" if p.exhausted else "ready",
+                    "status": state,
                     "avg_ms": round(p.avg_response_time * 1000) if p.avg_response_time else 0,
                     "calls": p.total_calls,
                     "failures": p.failed_calls,

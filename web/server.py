@@ -7,9 +7,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse
-from starlette.responses import JSONResponse
 from starlette.responses import StreamingResponse
 import uvicorn
 import json
@@ -22,20 +20,31 @@ from core.identity import Permission, Principal
 from core.provider import validate_provider_base_url
 from core.runtime import AgentBusyError, AgentNotReadyError, AgentRuntime
 from core.version import __version__
+from tools.browser import browser_control_prompt
 import core.db_memory as db_memory
-from core.marketplace import (
-    MARKETPLACE_DB_PATH,
-    create_order,
-    create_product,
-    categories,
-    list_products,
-)
+
+
 from core.http_limits import RequestBodyLimitMiddleware
 from core.learning import load_learnings, add_feedback
 from core.rate_limiter import RateLimiter
 from core.logger import get_logger
 
 logger = get_logger("web")
+
+
+def capabilities_text(agent) -> str:
+    """Full toolbox listing for the `/` chat command."""
+    tools = [t.get("function", {}).get("name", "?")
+             for t in getattr(agent, "tools_schema", [])]
+    skills = [s["name"] for s in agent.skills.list_skills()]
+    plugins = [p.get("name", "?") for p in getattr(agent, "plugins", [])]
+    return (
+        f"Tools ({len(tools)}): {', '.join(tools)}\n"
+        f"Skills ({len(skills)}): {', '.join(skills) or 'none'}\n"
+        f"Plugins ({len(plugins)}): {', '.join(plugins) or 'none'}\n"
+        "Use `skill show <name>` to read a skill. Use /browser-control for real mouse/keyboard."
+    )
+
 
 # --- Token auth config (shared with api/) ---
 from core.http_auth import (
@@ -229,21 +238,6 @@ class ConfigRequest(BaseModel):
     data: dict = Field(default_factory=dict)
 
 
-class MarketplaceProductRequest(BaseModel):
-    seller: str = Field(min_length=1, max_length=80)
-    neighborhood: str = Field(default="Centro", max_length=80)
-    title: str = Field(min_length=1, max_length=120)
-    description: str = Field(min_length=1, max_length=500)
-    category: str = Field(min_length=1, max_length=40)
-    price_cents: int = Field(ge=1, le=10_000_000)
-    stock: int = Field(ge=0, le=99_999)
-
-
-class MarketplaceOrderRequest(BaseModel):
-    customer_name: str = Field(min_length=1, max_length=100)
-    items: list[dict] = Field(min_length=1, max_length=100)
-
-
 # --- Routes ---
 
 @app.get("/", response_class=HTMLResponse)
@@ -343,61 +337,6 @@ def liveness_probe():
     return {"status": "ok"}
 
 
-@app.get("/marketplace/categories")
-def marketplace_categories(http_request: Request):
-    require_permission(http_request, Permission.READ_STATE)
-    return {"categories": ["Todos", *categories()], "currency": "USD"}
-
-
-@app.get("/marketplace/products")
-def marketplace_products(
-    http_request: Request,
-    search: str = "",
-    category: str = "",
-):
-    require_permission(http_request, Permission.READ_STATE)
-    search = search.strip()[:100]
-    category = category.strip()[:40]
-    return {
-        "currency": "USD",
-        "products": list_products(search=search, category=category),
-    }
-
-
-@app.post("/marketplace/products")
-def marketplace_create_product(req: MarketplaceProductRequest, http_request: Request):
-    require_permission(http_request, Permission.MUTATING_TOOLS)
-    return {
-        "status": "ok",
-        "product": create_product(
-            db_path=MARKETPLACE_DB_PATH,
-            seller_name=req.seller.strip(),
-            neighborhood=req.neighborhood.strip(),
-            title=req.title.strip(),
-            description=req.description.strip(),
-            category=req.category.strip(),
-            price_cents=req.price_cents,
-            stock=req.stock,
-        ),
-    }
-
-
-@app.post("/marketplace/orders")
-def marketplace_create_order(req: MarketplaceOrderRequest, http_request: Request):
-    require_permission(http_request, Permission.CHAT)
-    principal = require_permission(http_request, Permission.CHAT)
-    try:
-        order = create_order(
-            db_path=MARKETPLACE_DB_PATH,
-            principal_id=principal.id,
-            customer_name=req.customer_name.strip(),
-            items=req.items,
-        )
-        return {"status": "ok", "order": order}
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
 @app.post("/chat")
 def chat(req: MessageRequest, http_request: Request):
     require_permission(http_request, Permission.CHAT)
@@ -421,8 +360,16 @@ def chat(req: MessageRequest, http_request: Request):
     if len(req.message) > 20000:
         raise HTTPException(status_code=400, detail="Message too long (max 20000 chars)")
 
+    if user_input.startswith("/browser-control"):
+        task = user_input[len("/browser-control"):].strip()
+        user_input = (browser_control_prompt(task) if task
+                      else "Uso: /browser-control <tarea>")
+
     logger.info("Chat request from %s", ip)
     agent = _require_agent(http_request)
+
+    if user_input == "/":
+        return {"response": capabilities_text(agent), "tool_calls": []}
 
     if user_input == "/clear":
         if not agent.try_acquire_turn():
@@ -487,7 +434,20 @@ def chat_stream(req: MessageRequest, http_request: Request):
     if len(user_input) > 20000:
         raise HTTPException(status_code=400, detail="Message too long (max 20000 chars)")
 
+    if user_input.startswith("/browser-control"):
+        task = user_input[len("/browser-control"):].strip()
+        user_input = (browser_control_prompt(task) if task
+                      else "Uso: /browser-control <tarea>")
+
     agent = _require_agent(http_request)
+    if user_input == "/":
+        text = capabilities_text(agent)
+        return StreamingResponse(
+            iter([f"data: {json.dumps({'type': 'chunk', 'content': text})}\n\n",
+                  f"data: {json.dumps({'type': 'done'})}\n\n"]),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     if user_input == "/clear":
         if not agent.try_acquire_turn():
             raise HTTPException(status_code=409, detail="This conversation is already processing another request")
@@ -642,8 +602,21 @@ def update_config(req: ConfigRequest):
     )
 
 
+@app.get("/capabilities")
+def capabilities(http_request: Request):
+    """Tool/skill/plugin catalog for the composer's `/` autocomplete."""
+    require_permission(http_request, Permission.READ_STATE)
+    agent = _require_agent(http_request)
+    return {
+        "tools": [t.get("function", {}).get("name", "?")
+                  for t in getattr(agent, "tools_schema", [])],
+        "skills": [s["name"] for s in agent.skills.list_skills()],
+        "plugins": [p.get("name", "?") for p in getattr(agent, "plugins", [])],
+    }
+
+
 @app.get("/status")
-def status(http_request: Request):
+def status(http_request: Request, live: bool = False):
     require_permission(http_request, Permission.READ_STATE)
     if not runtime.is_ready:
         return {
@@ -655,7 +628,7 @@ def status(http_request: Request):
             "auth_enabled": AUTH_ENABLED,
         }
     agent = _require_agent(http_request)
-    providers = agent.pool.status()
+    providers = agent.pool.status(live=True) if live else agent.pool.status()
     plugins = [{"name": plugin["name"]} for plugin in agent.plugins]
     summary = db_memory.load_summary()
     sessions = db_memory._get_store().get_session_count()

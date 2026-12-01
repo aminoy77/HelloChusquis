@@ -700,6 +700,14 @@ class PersistentBrowser:
 
 # ─── CONVENIENCE FUNCTIONS ─────────────────────────────────────────
 
+def browser_control_prompt(task: str) -> str:
+    """Rewrite /browser-control into an explicit browser-tool instruction."""
+    return (
+        "Usa la herramienta `browser` (mouse y teclado reales, con cursor "
+        "ámbar visible) para esta tarea. No uses shell ni web search: " + task
+    )
+
+
 pb = PersistentBrowser()
 
 

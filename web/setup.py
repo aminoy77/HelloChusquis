@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from core.provider import validate_provider_base_url
+from tools.hf_search import set_token
 from core.setup import (
     KNOWN_PROVIDERS,
     SYSTEM_PROMPT,
@@ -64,6 +66,9 @@ def setup_state(config: dict) -> dict:
     if not isinstance(providers, list):
         providers = []
     providers = [provider for provider in providers if isinstance(provider, dict)]
+    settings = config.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
     selected = providers[0] if providers else {}
     matched = next(
         (
@@ -85,15 +90,15 @@ def setup_state(config: dict) -> dict:
             ),
             None,
         )
-        if catalog_entry:
-            configured.append(
-                {
-                    "name": catalog_entry["name"],
-                    "base_url": catalog_entry["base_url"],
-                    "model": provider.get("model", ""),
-                    "key_configured": bool(provider.get("api_key")),
-                }
-            )
+        configured.append(
+            {
+                "name": (catalog_entry or {}).get("name", str(provider.get("name") or "Unknown")),
+                "base_url": str(provider.get("base_url") or (catalog_entry or {}).get("base_url", "")),
+                "model": provider.get("model", ""),
+                "priority": provider.get("priority", 0),
+                "key_configured": bool(provider.get("api_key")),
+            }
+        )
     return {
         "catalog": catalog,
         "provider": matched.get("name", ""),
@@ -101,6 +106,17 @@ def setup_state(config: dict) -> dict:
         "key_configured": bool((existing or {}).get("api_key")),
         "configured_providers": configured,
         "configured_count": len(providers),
+        "hf_token_configured": (Path.home() / ".hellochusquis" / "hf_token").is_file(),
+        "settings": {
+            key: settings.get(key, default)
+            for key, default in {
+                "timeout_seconds": 15,
+                "max_retries": 3,
+                "provider_reset_hours": 1,
+                "thinking": "auto",
+                "memory_retention_days": 30,
+            }.items()
+        },
     }
 
 
@@ -119,6 +135,9 @@ def save_provider_config(config: dict, payload: dict) -> dict:
         raise ValueError("Enter a model name (up to 256 characters).")
     if not isinstance(api_key, str) or len(api_key) > 8_192:
         raise ValueError("The API key is too long.")
+    hf_token = payload.get("hf_token", "")
+    if hf_token and (not isinstance(hf_token, str) or len(hf_token) > 10_000):
+        raise ValueError("The Hugging Face token is too long.")
 
     updated = copy.deepcopy(config)
     providers = updated.setdefault("providers", [])
@@ -136,18 +155,32 @@ def save_provider_config(config: dict, payload: dict) -> dict:
     if not provider_info["requires_key"]:
         key = "ollama" if "ollama" in provider_info["name"].lower() else ""
 
+    base_url = payload.get("base_url", "")
+    if base_url and isinstance(base_url, str):
+        try:
+            base_url = validate_provider_base_url(base_url)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+    priority = payload.get("priority")
+    if priority is not None and (
+        not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority <= 1000
+    ):
+        raise ValueError("Priority must be an integer between 0 and 1000.")
+
     if current:
-        current["base_url"] = provider_info["base_url"]
+        current["base_url"] = base_url or provider_info["base_url"]
         current["model"] = model.strip()
         current["api_key"] = key
+        if priority is not None:
+            current["priority"] = priority
     else:
         providers.append(
             {
                 "name": provider_info["name"],
-                "base_url": provider_info["base_url"],
+                "base_url": base_url or provider_info["base_url"],
                 "api_key": key,
                 "model": model.strip(),
-                "priority": max((p.get("priority", 0) for p in providers), default=0) + 1,
+                "priority": priority if priority is not None else max((p.get("priority", 0) for p in providers), default=0) + 1,
             }
         )
 
@@ -170,6 +203,62 @@ def save_provider_config(config: dict, payload: dict) -> dict:
     if not isinstance(agent.get("system_prompt"), str) or len(agent.get("system_prompt", "")) < 100:
         agent["system_prompt"] = SYSTEM_PROMPT
 
+    if isinstance(hf_token, str) and hf_token.strip():
+        set_token(hf_token)
+
+    _save_config_securely(updated)
+    return updated
+
+
+def _provider_list(config: dict) -> list:
+    providers = config.get("providers", [])
+    if isinstance(providers, dict):
+        return list(providers.values())
+    return providers if isinstance(providers, list) else []
+
+
+def delete_provider_config(config: dict, payload: dict) -> dict:
+    """Remove a configured provider by name or base URL."""
+    target = str(payload.get("name") or "").strip()
+    if not target:
+        raise ValueError("Choose a provider to remove.")
+    updated = copy.deepcopy(config)
+    providers = _provider_list(updated)
+    remaining = [
+        p for p in providers
+        if str(p.get("name")) != target
+        and str(p.get("base_url") or "").rstrip("/") != target.rstrip("/")
+    ]
+    if len(remaining) == len(providers):
+        raise ValueError("Provider not found.")
+    updated["providers"] = remaining
+    _save_config_securely(updated)
+    return updated
+
+
+def save_settings_config(config: dict, payload: dict) -> dict:
+    """Persist allowlisted runtime settings from the local setup page."""
+    updated = copy.deepcopy(config)
+    settings = updated.get("settings")
+    if not isinstance(settings, dict):
+        settings = updated["settings"] = {}
+    limits = {
+        "timeout_seconds": (1, 600),
+        "max_retries": (0, 20),
+        "provider_reset_hours": (0, 168),
+        "memory_retention_days": (1, 3650),
+    }
+    for key, (low, high) in limits.items():
+        if key not in payload:
+            continue
+        value = payload[key]
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not low <= value <= high:
+            raise ValueError(f"{key} must be between {low} and {high}.")
+        settings[key] = value
+    if "thinking" in payload:
+        if payload["thinking"] not in ("auto", "on", "off"):
+            raise ValueError("thinking must be auto, on or off.")
+        settings["thinking"] = payload["thinking"]
     _save_config_securely(updated)
     return updated
 
@@ -317,6 +406,46 @@ class _SetupHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, {"ok": True})
             self.server.saved.set()
+            return
+
+        if request.path == "/api/delete":
+            try:
+                self.server.config = delete_provider_config(self.server.config, payload)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except OSError:
+                self._send_json(500, {"error": "Could not save configuration."})
+                return
+            self._send_json(200, {"ok": True})
+            return
+
+        if request.path == "/api/hf-token":
+            token = payload.get("token", "")
+            if token and (not isinstance(token, str) or len(token) > 10_000):
+                self._send_json(400, {"error": "The Hugging Face token is too long."})
+                return
+            if not token:
+                self._send_json(400, {"error": "Enter a Hugging Face token."})
+                return
+            try:
+                set_token(token)
+            except OSError:
+                self._send_json(500, {"error": "Could not save the token locally."})
+                return
+            self._send_json(200, {"ok": True})
+            return
+
+        if request.path == "/api/settings":
+            try:
+                self.server.config = save_settings_config(self.server.config, payload)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except OSError:
+                self._send_json(500, {"error": "Could not save configuration."})
+                return
+            self._send_json(200, {"ok": True})
             return
 
         self._send_json(404, {"error": "Not found."})
