@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
-from tools.web_fetch import SsrFBlockedError, validate_url_safety
+from tools.web_fetch import SsrFBlockedError, validate_url_safety, _pinned_dns, _validated_ips_for
 
 logger = logging.getLogger(__name__)
 
@@ -319,6 +319,12 @@ class HTTPTransport(MCPTransport):
         self._connected = False
         self._session: Any = None  # aiohttp.ClientSession or httpx.AsyncClient
         self._request_id = 0
+        # Resolve and pin DNS for this host to prevent rebinding
+        self._pinned_ips = _validated_ips_for(self.url, allow_private=False)
+        self._hostname = urlsplit(self.url).hostname or ""
+        # Response correlation: pending futures keyed by request ID
+        self._pending: dict[int, asyncio.Future[dict]] = {}
+        self._lock = asyncio.Lock()
 
     def _next_id(self) -> int:
         self._request_id += 1
@@ -331,52 +337,80 @@ class HTTPTransport(MCPTransport):
     async def connect(self) -> None:
         if self._connected:
             return
-        try:
-            import aiohttp
-            self._session = aiohttp.ClientSession(
-                headers=self.headers,
-                timeout=aiohttp.ClientTimeout(total=self.timeout),
-                raise_for_status=False,
-            )
-        except ImportError:
-            import httpx
-            self._session = httpx.AsyncClient(
-                headers=self.headers, timeout=self.timeout, follow_redirects=False
-            )
+        # Pin DNS for the connection
+        with _pinned_dns(self._hostname, self._pinned_ips):
+            try:
+                import aiohttp
+                self._session = aiohttp.ClientSession(
+                    headers=self.headers,
+                    timeout=aiohttp.ClientTimeout(total=self.timeout),
+                    raise_for_status=False,
+                )
+            except ImportError:
+                import httpx
+                self._session = httpx.AsyncClient(
+                    headers=self.headers, timeout=self.timeout, follow_redirects=False
+                )
         self._connected = True
 
     async def send(self, message: dict) -> None:
         """POST a JSON-RPC message; for HTTP transport we also await the response inline."""
         if not self._connected or self._session is None:
             raise ConnectionError("HTTPTransport not connected")
+        req_id = message.get("id")
+        if req_id is None:
+            raise ValueError("Message must have an id for response correlation")
+        # Create a future for this request
+        fut: asyncio.Future[dict] = asyncio.get_event_loop().create_future()
+        async with self._lock:
+            self._pending[req_id] = fut
         payload = json.dumps(message)
         if hasattr(self._session, "post"):
             # aiohttp or httpx
-            try:
-                import aiohttp
-                if isinstance(self._session, aiohttp.ClientSession):
-                    async with self._session.post(
-                        self.url,
-                        data=payload,
-                        content_type="application/json",
-                        allow_redirects=False,
-                    ) as resp:
-                        body = await resp.text()
-                        self._last_response = json.loads(body) if body.strip() else None
-                        return
-            except ImportError:
-                pass
-            import httpx
-            if isinstance(self._session, httpx.AsyncClient):
-                resp = await self._session.post(self.url, content=payload)
-                body = resp.text
-                self._last_response = json.loads(body) if body.strip() else None
-                return
+            with _pinned_dns(self._hostname, self._pinned_ips):
+                try:
+                    import aiohttp
+                    if isinstance(self._session, aiohttp.ClientSession):
+                        async with self._session.post(
+                            self.url,
+                            data=payload,
+                            content_type="application/json",
+                            allow_redirects=False,
+                        ) as resp:
+                            body = await resp.text()
+                            await self._handle_response(req_id, body)
+                            return
+                except ImportError:
+                    pass
+                import httpx
+                if isinstance(self._session, httpx.AsyncClient):
+                    resp = await self._session.post(self.url, content=payload)
+                    body = resp.text
+                    await self._handle_response(req_id, body)
+                    return
+        async with self._lock:
+            self._pending.pop(req_id, None)
         raise RuntimeError("No HTTP client available")
 
+    async def _handle_response(self, req_id: int, body: str) -> None:
+        async with self._lock:
+            fut = self._pending.pop(req_id, None)
+        if fut and not fut.done():
+            fut.set_result(json.loads(body) if body.strip() else {})
+
     async def receive(self) -> Optional[dict]:
-        """Return the last response captured by send()."""
-        return getattr(self, "_last_response", None)
+        """Wait for the next response matching a pending request."""
+        # Find and wait for the oldest pending request
+        async with self._lock:
+            if not self._pending:
+                return None
+            req_id, fut = next(iter(self._pending.items()))
+        try:
+            return await asyncio.wait_for(fut, timeout=self.timeout)
+        except asyncio.TimeoutError:
+            async with self._lock:
+                self._pending.pop(req_id, None)
+            raise
 
     async def call(self, method: str, params: Any = None) -> Any:
         """Convenience: send request + return result, raising JSONRPCError on failure."""
@@ -418,6 +452,12 @@ class SSETransport(MCPTransport):
         self._event_stream_task: Optional[asyncio.Task[None]] = None
         self._incoming: asyncio.Queue[Optional[dict]] = asyncio.Queue()
         self._request_id = 0
+        # Resolve and pin DNS for this host to prevent rebinding
+        self._pinned_ips = _validated_ips_for(self.url, allow_private=False)
+        self._hostname = urlsplit(self.url).hostname or ""
+        # Response correlation: pending futures keyed by request ID
+        self._pending: dict[int, asyncio.Future[dict]] = {}
+        self._lock = asyncio.Lock()
 
     def _next_id(self) -> int:
         self._request_id += 1
@@ -430,20 +470,22 @@ class SSETransport(MCPTransport):
     async def connect(self) -> None:
         if self._connected:
             return
-        try:
-            import aiohttp
-            self._session = aiohttp.ClientSession(
-                headers=self.headers,
-                timeout=aiohttp.ClientTimeout(total=self.timeout),
-                raise_for_status=False,
-            )
-            self._use_aiohttp = True
-        except ImportError:
-            import httpx
-            self._session = httpx.AsyncClient(
-                headers=self.headers, timeout=self.timeout, follow_redirects=False
-            )
-            self._use_aiohttp = False
+        # Pin DNS for the connection
+        with _pinned_dns(self._hostname, self._pinned_ips):
+            try:
+                import aiohttp
+                self._session = aiohttp.ClientSession(
+                    headers=self.headers,
+                    timeout=aiohttp.ClientTimeout(total=self.timeout),
+                    raise_for_status=False,
+                )
+                self._use_aiohttp = True
+            except ImportError:
+                import httpx
+                self._session = httpx.AsyncClient(
+                    headers=self.headers, timeout=self.timeout, follow_redirects=False
+                )
+                self._use_aiohttp = False
         self._connected = True
         # Start background SSE listener
         self._event_stream_task = asyncio.create_task(self._listen_sse())
@@ -458,31 +500,43 @@ class SSETransport(MCPTransport):
             if self._use_aiohttp:
                 import aiohttp
                 assert isinstance(self._session, aiohttp.ClientSession)
-                async with self._session.get(sse_url, allow_redirects=False) as resp:
-                    async for line in resp.content:
-                        decoded = line.decode("utf-8", errors="replace").strip()
-                        if decoded.startswith("data: "):
-                            data_str = decoded[6:]
-                            if data_str:
-                                try:
-                                    msg = json.loads(data_str)
-                                    await self._incoming.put(msg)
-                                except json.JSONDecodeError:
-                                    pass
+                async with _pinned_dns(self._hostname, self._pinned_ips):
+                    async with self._session.get(sse_url, allow_redirects=False) as resp:
+                        async for line in resp.content:
+                            decoded = line.decode("utf-8", errors="replace").strip()
+                            if decoded.startswith("data: "):
+                                data_str = decoded[6:]
+                                if data_str:
+                                    try:
+                                        msg = json.loads(data_str)
+                                        # Check if this is a response to a pending request
+                                        req_id = msg.get("id") if isinstance(msg, dict) else None
+                                        if req_id is not None:
+                                            await self._handle_response(req_id, msg)
+                                        else:
+                                            await self._incoming.put(msg)
+                                    except json.JSONDecodeError:
+                                        pass
             else:
                 import httpx
                 assert isinstance(self._session, httpx.AsyncClient)
-                async with self._session.stream("GET", sse_url) as resp:
-                    async for line in resp.aiter_lines():
-                        line = line.strip()
-                        if line.startswith("data: "):
-                            data_str = line[6:]
-                            if data_str:
-                                try:
-                                    msg = json.loads(data_str)
-                                    await self._incoming.put(msg)
-                                except json.JSONDecodeError:
-                                    pass
+                async with _pinned_dns(self._hostname, self._pinned_ips):
+                    async with self._session.stream("GET", sse_url) as resp:
+                        async for line in resp.aiter_lines():
+                            line = line.strip()
+                            if line.startswith("data: "):
+                                data_str = line[6:]
+                                if data_str:
+                                    try:
+                                        msg = json.loads(data_str)
+                                        # Check if this is a response to a pending request
+                                        req_id = msg.get("id") if isinstance(msg, dict) else None
+                                        if req_id is not None:
+                                            await self._handle_response(req_id, msg)
+                                        else:
+                                            await self._incoming.put(msg)
+                                    except json.JSONDecodeError:
+                                        pass
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -493,46 +547,71 @@ class SSETransport(MCPTransport):
     async def send(self, message: dict) -> None:
         if not self._connected or self._session is None:
             raise ConnectionError("SSETransport not connected")
+        req_id = message.get("id")
+        if req_id is None:
+            raise ValueError("Message must have an id for response correlation")
+        # Create a future for this request
+        fut: asyncio.Future[dict] = asyncio.get_event_loop().create_future()
+        async with self._lock:
+            self._pending[req_id] = fut
         payload = json.dumps(message)
         post_url = self.url
         if hasattr(self._session, "post"):
             try:
                 import aiohttp
                 if isinstance(self._session, aiohttp.ClientSession):
-                    async with self._session.post(
-                        post_url,
-                        data=payload,
-                        content_type="application/json",
-                        allow_redirects=False,
-                    ) as resp:
-                        body = await resp.text()
-                        if body.strip():
-                            try:
-                                msg = json.loads(body)
-                                await self._incoming.put(msg)
-                            except json.JSONDecodeError:
-                                pass
-                        return
+                    async with _pinned_dns(self._hostname, self._pinned_ips):
+                        async with self._session.post(
+                            post_url,
+                            data=payload,
+                            content_type="application/json",
+                            allow_redirects=False,
+                        ) as resp:
+                            body = await resp.text()
+                            if body.strip():
+                                try:
+                                    msg = json.loads(body)
+                                    await self._handle_response(req_id, msg)
+                                except json.JSONDecodeError:
+                                    pass
+                            return
             except ImportError:
                 pass
             import httpx
             if isinstance(self._session, httpx.AsyncClient):
-                resp = await self._session.post(post_url, content=payload)
-                body = resp.text
-                if body.strip():
-                    try:
-                        msg = json.loads(body)
-                        await self._incoming.put(msg)
-                    except json.JSONDecodeError:
-                        pass
-                return
+                async with _pinned_dns(self._hostname, self._pinned_ips):
+                    resp = await self._session.post(post_url, content=payload)
+                    body = resp.text
+                    if body.strip():
+                        try:
+                            msg = json.loads(body)
+                            await self._handle_response(req_id, msg)
+                        except json.JSONDecodeError:
+                            pass
+                    return
+        async with self._lock:
+            self._pending.pop(req_id, None)
         raise RuntimeError("No HTTP client available")
 
+    async def _handle_response(self, req_id: int, msg: dict) -> None:
+        """Resolve a pending future if the message matches a pending request."""
+        async with self._lock:
+            fut = self._pending.pop(req_id, None)
+        if fut and not fut.done():
+            fut.set_result(msg)
+
     async def receive(self) -> Optional[dict]:
+        """Wait for the next response matching a pending request."""
+        async with self._lock:
+            if not self._pending:
+                return None
+            req_id, fut = next(iter(self._pending.items()))
         try:
-            return await asyncio.wait_for(self._incoming.get(), timeout=self.timeout)
+            return await asyncio.wait_for(fut, timeout=self.timeout)
         except asyncio.TimeoutError:
-            return None
+            async with self._lock:
+                self._pending.pop(req_id, None)
+            raise
 
     async def close(self) -> None:
         self._connected = False

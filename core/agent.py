@@ -1145,6 +1145,13 @@ class Agent:
         self.pool = ProviderPool(config=config)
         self.require_approval = require_approval
         self.role = Role(role) if role is not None else None
+        # Memory scope: HTTP sessions get their own partition so one identity
+        # never reads another identity's memories; the CLI keeps the default.
+        self.memory_scope = (
+            f"http_{hashlib.sha256(session_key.encode('utf-8')).hexdigest()}"
+            if session_key
+            else ""
+        )
         self.approval_manager = ApprovalManager()
         self._turn_lock = threading.Lock()
         self._audited_approval_ids: set[str] = set()
@@ -1170,7 +1177,7 @@ class Agent:
         self.thinking_mode = (_settings.get("thinking") or "auto").strip().lower()
 
         # Memory (structured via SQLite now)
-        summary = memory.load_summary()
+        summary = memory.load_summary(scope=self.memory_scope)
         if summary:
             self.system_prompt += f"\n\nWhat you remember from past sessions:\n{summary}"
 
@@ -1245,11 +1252,7 @@ class Agent:
         os.makedirs(os.path.dirname(sessions_db), exist_ok=True)
         self.session_manager = SessionManager(sessions_db)
         self._persistent_session = session_key is not None
-        storage_session_id = (
-            f"http_{hashlib.sha256(session_key.encode('utf-8')).hexdigest()}"
-            if session_key
-            else None
-        )
+        storage_session_id = self.memory_scope or None
         self._session_id = self.session_manager.create_session(
             agent_id="http" if storage_session_id else "main",
             model=config.get("model", "default"),
@@ -2053,11 +2056,13 @@ class Agent:
             try:
                 if action == "remember":
                     memory._get_store().add_entry(
-                        key="note", value=payload, category="fact", importance=6
+                        key="note", value=payload, category="fact", importance=6,
+                        scope=self.memory_scope,
                     )
                     reply = f"Remembered: {payload}"
                 else:
-                    reply = f"Forgot {memory.forget_matching(payload)} memories matching '{payload}'."
+                    reply = (f"Forgot {memory.forget_matching(payload, scope=self.memory_scope)}"
+                             f" memories matching '{payload}'.")
             except Exception:
                 reply = "Memory unavailable right now."
             self.history.add("assistant", reply)
@@ -2076,7 +2081,7 @@ class Agent:
             return reply
 
         messages = self._build_messages()
-        recall = memory.recall_context(user_input)
+        recall = memory.recall_context(user_input, scope=self.memory_scope)
         if recall:
             messages.insert(1, {"role": "system", "content": recall})
 
@@ -2106,10 +2111,11 @@ class Agent:
                 self.session_manager.append_message(self._session_id, "assistant", content)
                 # Autolog: searchable turn + curated facts, never fails the turn.
                 try:
-                    memory.save_turn(user_input, content)
+                    memory.save_turn(user_input, content, scope=self.memory_scope)
                     for key, value in extract_memory_facts(user_input):
                         memory._get_store().add_entry(
-                            key=key, value=value, category="fact", importance=6
+                            key=key, value=value, category="fact", importance=6,
+                            scope=self.memory_scope,
                         )
                 except Exception:
                     logger.exception("Memory autolog failed")
@@ -2243,11 +2249,13 @@ class Agent:
             try:
                 if action == "remember":
                     memory._get_store().add_entry(
-                        key="note", value=payload, category="fact", importance=6
+                        key="note", value=payload, category="fact", importance=6,
+                        scope=self.memory_scope,
                     )
                     reply = f"Remembered: {payload}"
                 else:
-                    reply = f"Forgot {memory.forget_matching(payload)} memories matching '{payload}'."
+                    reply = (f"Forgot {memory.forget_matching(payload, scope=self.memory_scope)}"
+                             f" memories matching '{payload}'.")
             except Exception:
                 reply = "Memory unavailable right now."
             self.history.add("assistant", reply)
@@ -2281,7 +2289,7 @@ class Agent:
             return
 
         messages = self._build_messages()
-        recall = memory.recall_context(user_input)
+        recall = memory.recall_context(user_input, scope=self.memory_scope)
         if recall:
             messages.insert(1, {"role": "system", "content": recall})
 
@@ -2337,10 +2345,11 @@ class Agent:
                 self.history.add("assistant", content)
                 self.session_manager.append_message(self._session_id, "assistant", content)
                 try:
-                    memory.save_turn(user_input, content)
+                    memory.save_turn(user_input, content, scope=self.memory_scope)
                     for key, value in extract_memory_facts(user_input):
                         memory._get_store().add_entry(
-                            key=key, value=value, category="fact", importance=6
+                            key=key, value=value, category="fact", importance=6,
+                            scope=self.memory_scope,
                         )
                 except Exception:
                     logger.exception("Memory autolog failed")
@@ -2489,7 +2498,7 @@ class Agent:
         if not messages:
             return
 
-        memory.save_session(messages)
+        memory.save_session(messages, scope=self.memory_scope)
         # Apply retention on shutdown so turn entries don't grow unbounded
         # (audit #7: memory.db hit 200 MB with no TTL).
         try:
@@ -2523,7 +2532,7 @@ class Agent:
             choices = response.get("choices", [])
             if choices:
                 summary = choices[0].get("message", {}).get("content", "")
-                memory.save_summary(summary)
+                memory.save_summary(summary, scope=self.memory_scope)
         except Exception:
             logger.exception("Summary save failed")
         finally:

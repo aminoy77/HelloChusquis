@@ -25,8 +25,16 @@ class AgentNotReadyError(RuntimeError):
     """Raised when an HTTP request needs an agent that is not configured."""
 
 
-class AgentBusyError(RuntimeError):
-    """Raised when every cached agent session is busy and none can be evicted."""
+class AgentCapacityError(RuntimeError):
+    """Raised when every cached session is busy and no slot can be freed."""
+
+
+class SessionBusyError(RuntimeError):
+    """Raised when the requested session is already processing a turn."""
+
+
+# Backward-compatible name used by older handlers and tests.
+AgentBusyError = AgentCapacityError
 
 
 class AgentRuntime:
@@ -133,9 +141,13 @@ class AgentRuntime:
             if len(self._session_agents) > self._max_sessions:
                 # Audit #14: never evict an agent mid-turn — dispose wipes
                 # its history/approvals while run() still holds _turn_lock.
+                # The freshly created session is never a victim: evicting it
+                # would hand the caller an agent that is disposed right away
+                # and let a second agent serve the same session.
                 evictable = [
                     (sid, a) for sid, a in self._session_agents.items()
-                    if not getattr(getattr(a, "_turn_lock", None), "locked", lambda: False)()
+                    if sid != session_id
+                    and not getattr(getattr(a, "_turn_lock", None), "locked", lambda: False)()
                 ]
                 if evictable:
                     evicted_session, evicted_agent = evictable[0]
@@ -143,14 +155,28 @@ class AgentRuntime:
                     self._dispose_agent(evicted_agent)
                     logger.info("Evicted inactive agent session %s", evicted_session)
                 else:
-                    # Every cached session is mid-turn: refuse the new one
-                    # instead of growing memory past the cap.
+                    # Every other session is mid-turn: refuse the new session
+                    # explicitly instead of breaking turn isolation.
                     self._session_agents.pop(session_id, None)
                     self._dispose_agent(agent)
-                    raise AgentBusyError(
-                        f"All {self._max_sessions} agent sessions are busy. Retry shortly."
+                    raise AgentCapacityError(
+                        "All agent sessions are busy. Retry in a moment."
                     )
             return agent
+
+    def get_for_turn(self, session_id: str, role: Optional[Role] = None) -> Agent:
+        """Return a session agent whose turn lock is already held.
+
+        Taking the lock under the runtime lock closes the window where the
+        agent is handed out, evicted, and replaced by a second agent for the
+        same session — two agents for one session run turns unserialized.
+        """
+        with self._lock:
+            agent = self.get(session_id=session_id, role=role)
+            if not agent.try_acquire_turn():
+                raise SessionBusyError(
+                    "This conversation is already processing another request"
+                )            return agent
 
     @staticmethod
     def _dispose_agent(agent: Agent) -> None:

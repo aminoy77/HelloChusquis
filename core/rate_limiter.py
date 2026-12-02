@@ -85,6 +85,10 @@ class RateLimiter:
             if not timestamps and client not in self._hits:
                 self._prune_expired_locked(cutoff)
                 self._ensure_capacity_locked()
+                if len(self._hits) >= self._max_clients:
+                    # Every tracked client is still inside its window: reject
+                    # this request instead of growing the table past the bound.
+                    return False
             timestamps.append(now)
             self._hits[client] = timestamps
             return True

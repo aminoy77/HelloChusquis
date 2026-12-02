@@ -16,6 +16,34 @@ console = Console()
 TOOLS_DIR = Path(__file__).parent.parent / "tools"
 TOOLS_DIR.mkdir(exist_ok=True)
 
+# Audit #6.1: OpenAPI metadata is attacker-controlled. Only these HTTP methods
+# may reach the generated source.
+_HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+def _one_line(text, limit: int = 200) -> str:
+    """Collapse spec text to one line so it cannot break out of a comment."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or ""))[:limit]
+
+
+def _docstring_safe(text, limit: int = 200) -> str:
+    """Collapse spec text so it can sit inside a generated docstring."""
+    return _one_line(text, limit).replace('"', "'")
+
+
+def _safe_op_id(op: Dict) -> str:
+    """Return an identifier-safe operation id for a spec operation."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", str(op.get("operation_id", "")))[:80] or "op"
+
+
+def _safe_class_name(service_name: str) -> str:
+    """Return a valid Python class name derived from a service name."""
+    name = re.sub(r"[^A-Za-z0-9_]", "", str(service_name).title())
+    if not name or name[0].isdigit():
+        name = "Api" + name
+    return name + "Tool"
+
+
 def synthesize_basic_tool(service_name: str, description: str) -> bool:
     """
     Synthesize a basic REST API tool for a service.
@@ -32,8 +60,9 @@ def synthesize_basic_tool(service_name: str, description: str) -> bool:
     console.print(f"[cyan]Synthesizing basic tool for {service_name}...[/cyan]")
 
     # Generate the tool code
-    class_name = "".join(c for c in service_name.title() if c.isalnum()) + "Tool"
-    
+    class_name = _safe_class_name(service_name)
+    missing_key_msg = repr(f"{service_name} API key not configured")
+
     tool_code = f'''from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -48,10 +77,10 @@ class {class_name}(Tool):
     description = {description!r}
 
     def run(self, action: str, **kwargs) -> ToolResult:
-        """Execute an action against the {service_name} API."""
+        """Execute an action against the API."""
         api_key = self.config.get("api_key")
         if not api_key:
-            return ToolResult(success=False, error=f"{service_name} API key not configured")
+            return ToolResult(success=False, error={missing_key_msg})
 
         base_url = self.config.get("base_url", "https://api.example.com/v1")
         headers = {{"Authorization": f"Bearer {{api_key}}", "Content-Type": "application/json"}}
@@ -259,9 +288,25 @@ def _generate_openapi_tool(
     operations: List[Dict]
 ) -> str:
     """Generate complete Python tool from OpenAPI operations."""
-    
-    class_name = "".join(c for c in service_name.title() if c.isalnum()) + "Tool"
-    
+
+    class_name = _safe_class_name(service_name)
+
+    # Audit #6.1: spec metadata is attacker-controlled. Escape every value
+    # before it reaches the generated source and drop unknown HTTP methods.
+    safe_ops = []
+    for op in operations:
+        method = str(op.get('method', '')).upper()
+        if method not in _HTTP_METHODS:
+            console.print(f"[yellow]Skipping unsupported HTTP method {method!r}[/yellow]")
+            continue
+        safe_ops.append({
+            **op,
+            'method': method,
+            'path': str(op.get('path', '')),
+            'operation_id': _safe_op_id(op),
+            'summary': _one_line(op.get('summary') or op.get('description') or ''),
+        })
+
     # Generate action handlers for each unique operation
     action_handlers = []
     
@@ -276,7 +321,7 @@ def _generate_openapi_tool(
         'custom': []
     }
     
-    for op in operations:
+    for op in safe_ops:
         method = op['method']
         path = op['path']
         op_id = op['operation_id']
@@ -308,20 +353,19 @@ def _generate_openapi_tool(
         for op in ops:
             path = op['path']
             op_id = op['operation_id']
-            summary = op.get('summary', op.get('description', ''))[:100]
-            params = op.get('parameters', [])
+            summary = op['summary']
+            params = op.get('parameters') or []
             
             # Build parameter handling
-            path_params = [p['name'] for p in params if p.get('in') == 'path']
-            query_params = [p['name'] for p in params if p.get('in') == 'query']
-            
+            path_params = [str(p.get('name', '')) for p in params if p.get('in') == 'path']
+            query_params = [str(p.get('name', '')) for p in params if p.get('in') == 'query']            
             # First operation uses 'if', rest use 'elif'
             keyword = 'if' if first_op else 'elif'
             first_op = False
             
-            handler = f'''            {keyword} action == "{op_id}":
+            handler = f'''            {keyword} action == {op_id!r}:
                 # {summary}
-                url = f"{{base_url}}{path.replace('{', '{{').replace('}', '}}')}"
+                url = f"{{base_url}}" + {path!r}
                 params = {{}}
                 for p in [{", ".join(repr(p) for p in query_params)}]:
                     if kwargs.get(p):
@@ -341,13 +385,13 @@ def _generate_openapi_tool(
         action_handlers.extend(basic_handlers)
     
     action_handlers_code = "\n".join(action_handlers)
-    all_op_ids = [op['operation_id'] for op in operations]
+    all_op_ids = [op['operation_id'] for op in safe_ops]
 
     # CRUD aliases: "list"/"get"/"create"/"update"/"delete" map to the first
     # matching operation so generic callers (and the helper methods below)
     # work without knowing operation ids.
     alias_map = {}
-    for op in operations:
+    for op in safe_ops:
         method = op['method']
         path = op['path']
         if method == 'GET' and '{' in path:
@@ -364,16 +408,13 @@ def _generate_openapi_tool(
             continue
         alias_map.setdefault(action_type, op['operation_id'])
     alias_lines = "\n".join(
-        f'        "{atype}": "{opid}",' for atype, opid in alias_map.items()
+        f'        {atype!r}: {opid!r},' for atype, opid in alias_map.items()
     )
     
     # Generate auth setup
     auth_setup = _generate_auth_setup(auth_type, auth_config, service_name)
     
-    tool_code = f'''"""
-{description}
-Generated from OpenAPI spec. {len(operations)} operations.
-"""
+    tool_code = f'''"""API tool generated from an OpenAPI spec."""
 from __future__ import annotations
 
 import json
@@ -389,10 +430,10 @@ class {class_name}(Tool):
     description = {description!r}
 
     def run(self, action: str, **kwargs) -> ToolResult:
-        """Execute an action against the {service_name} API."""
+        """Execute an action against the API."""
         {auth_setup}
 
-        base_url = self.config.get("base_url", "{base_url}")
+        base_url = self.config.get("base_url", {base_url!r})
 
         # CRUD aliases → real operation ids
         action = {{
@@ -444,25 +485,30 @@ def run(action: str = "list", **kwargs):
 
 def _generate_auth_setup(auth_type: str, auth_config: Dict, service_name: str) -> str:
     """Generate authentication setup code."""
-    
+
+    # Audit #6.1: the service name and the auth header name come from the
+    # spec — emit them as literals, never as interpolated source text.
+    missing_key_msg = repr(f"{service_name} API key not configured")
+    missing_creds_msg = repr(f"{service_name} credentials not configured")
+
     if auth_type == 'bearer':
-        return '''api_key = self.config.get("api_key")
-        if not api_key:
-            return ToolResult(success=False, error=f"{service_name} API key not configured")
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}'''
-    
-    elif auth_type == 'api_key':
-        header_name = auth_config.get('name', 'X-API-Key')
         return f'''api_key = self.config.get("api_key")
         if not api_key:
-            return ToolResult(success=False, error=f"{service_name} API key not configured")
-        headers = {{"{header_name}": api_key, "Content-Type": "application/json"}}'''
+            return ToolResult(success=False, error={missing_key_msg})
+        headers = {{"Authorization": f"Bearer {{api_key}}", "Content-Type": "application/json"}}'''
+    
+    elif auth_type == 'api_key':
+        header_name = str(auth_config.get('name') or 'X-API-Key')
+        return f'''api_key = self.config.get("api_key")
+        if not api_key:
+            return ToolResult(success=False, error={missing_key_msg})
+        headers = {{{header_name!r}: api_key, "Content-Type": "application/json"}}'''
     
     elif auth_type == 'basic':
-        return '''username = self.config.get("username")
+        return f'''username = self.config.get("username")
         password = self.config.get("password")
         if not username or not password:
-            return ToolResult(success=False, error=f"{service_name} credentials not configured")
+            return ToolResult(success=False, error={missing_creds_msg})
         import base64
         auth = base64.b64encode(f"{{username}}:{{password}}".encode()).decode()
         headers = {{"Authorization": f"Basic {{auth}}", "Content-Type": "application/json"}}'''
@@ -512,18 +558,21 @@ def generate_tests_for_tool(
     """
     test_dir = Path(__file__).parent.parent / "tests"
     test_dir.mkdir(exist_ok=True)
-    
+
+    # Audit #6.1: the service/file names come from the spec — keep them
+    # import-safe and identifier-safe before they reach generated source.
+    file_name = re.sub(r"[^a-z0-9_]", "_", str(file_name).lower().strip("/")) or "tool"
     test_file = test_dir / f"test_{file_name}.py"
     
     if test_file.exists() and not overwrite:
         console.print(f"[dim]Test file already exists: {test_file}[/dim]")
         return False
     
-    class_name = "".join(c for c in service_name.title() if c.isalnum()) + "Tool"
+    class_name = _safe_class_name(service_name)
 
     # Only tools with key-based auth can fail with "API key" errors
     if auth_type in ("api_key", "bearer"):
-        missing_api_key_test = '''    def test_missing_api_key(self):
+        missing_api_key_test = f'''    def test_missing_api_key(self):
         """Test tool fails gracefully without API key."""
         tool = {class_name}()
         tool.config = {{}}
@@ -537,7 +586,7 @@ def generate_tests_for_tool(
         missing_api_key_test = ""
 
     # Generate test code
-    test_code = f'''"""Auto-generated tests for {service_name} tool."""
+    test_code = f'''"""Auto-generated tests for a synthesized API tool."""
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 import httpx
@@ -546,7 +595,7 @@ from tools.{file_name} import {class_name}, run
 
 
 class Test{class_name}:
-    """Test cases for {service_name} API tool."""
+    """Test cases for the generated API tool."""
     
     @pytest.fixture
     def tool(self):
@@ -605,7 +654,7 @@ class Test{class_name}:
             assert result.success is True
             mock_post.assert_called_once()
     
-    {missing_api_key_test}
+{missing_api_key_test}
     def test_http_error_handling(self, tool):
         """Test tool handles HTTP errors correctly."""
         with patch('httpx.get') as mock_get:
@@ -672,12 +721,15 @@ class Test{class_name}Run:
     
     # Add operation-specific tests
     for op in operations[:5]:  # Limit to first 5 to avoid huge files
-        op_id = op['operation_id']
-        method = op['method']
-        
+        op_id = _safe_op_id(op)
+        method = str(op.get('method', '')).upper()
+        if method not in _HTTP_METHODS:
+            continue
+        summary = _docstring_safe(op.get('summary') or op.get('description') or '')
+
         test_code += f'''
     def test_{op_id}(self, tool):
-        """Test {op['summary'] or op_id}."""
+        """Test operation {op_id}: {summary}"""
         with patch('httpx.{method.lower()}') as mock_call:
             mock_response = Mock()
             mock_response.status_code = 200
@@ -685,7 +737,7 @@ class Test{class_name}Run:
             mock_response.raise_for_status = Mock()
             mock_call.return_value = mock_response
             
-            result = tool.run("{op_id}")
+            result = tool.run({op_id!r})
 
             assert result.success is True
 '''

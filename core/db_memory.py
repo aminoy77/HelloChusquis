@@ -32,6 +32,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 MEMORY_DB_PATH = Path.home() / ".hellochusquis" / "memory.db"
 
+# Memory scopes partition the shared SQLite store: "" is the local CLI
+# memory, KB_SCOPE holds the shared read-only knowledge base, and HTTP
+# sessions get their own hashed scope so identities never share memories.
+KB_SCOPE = "kb"
+
 DEFAULT_MAX_RESULTS = 6
 DEFAULT_MIN_SCORE = 0.15
 DEFAULT_HYBRID_VECTOR_WEIGHT = 0.7
@@ -59,6 +64,7 @@ class MemoryEntry:
     importance: int = 5
     created_at: str = ""
     updated_at: str = ""
+    scope: str = ""
 
 
 @dataclass
@@ -126,13 +132,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp   TEXT    NOT NULL,
     data        TEXT    NOT NULL,
-    metadata    TEXT    DEFAULT '{}'
+    metadata    TEXT    DEFAULT '{}',
+    scope       TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS summaries (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     content     TEXT    NOT NULL,
-    updated_at  TEXT    NOT NULL
+    updated_at  TEXT    NOT NULL,
+    scope       TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS memory_entries (
@@ -145,11 +153,13 @@ CREATE TABLE IF NOT EXISTS memory_entries (
     importance  INTEGER DEFAULT 5,
     created_at  TEXT    NOT NULL,
     updated_at  TEXT    NOT NULL,
+    scope       TEXT    NOT NULL DEFAULT '',
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_me_category ON memory_entries(category);
 CREATE INDEX IF NOT EXISTS idx_me_created  ON memory_entries(created_at);
+CREATE INDEX IF NOT EXISTS idx_me_scope    ON memory_entries(scope);
 CREATE INDEX IF NOT EXISTS idx_sessions_ts ON sessions(timestamp);
 
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -183,6 +193,18 @@ CREATE TABLE IF NOT EXISTS kb_sources (
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA_SQL)
+    _ensure_scope_columns(conn)
+
+
+def _ensure_scope_columns(conn: sqlite3.Connection) -> None:
+    """Add the scope column to stores created before memory was partitioned."""
+    for table in ("sessions", "summaries", "memory_entries"):
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if "scope" not in columns:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN scope TEXT NOT NULL DEFAULT ''"
+            )
+    conn.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +467,7 @@ class MemoryStore:
         self,
         messages: List[Dict[str, Any]],
         metadata: Optional[Dict[str, Any]] = None,
+        scope: str = "",
     ) -> int:
         if not messages:
             return -1
@@ -452,36 +475,50 @@ class MemoryStore:
         data = json.dumps(messages, ensure_ascii=False)
         meta = json.dumps(metadata or {}, ensure_ascii=False)
         cur = self.conn.execute(
-            "INSERT INTO sessions (timestamp, data, metadata) VALUES (?, ?, ?)",
-            (ts, data, meta),
+            "INSERT INTO sessions (timestamp, data, metadata, scope) VALUES (?, ?, ?, ?)",
+            (ts, data, meta, scope or ""),
         )
         self.conn.commit()
         return cur.lastrowid or 0
 
     @_locked
-    def load_last_session(self) -> List[Dict[str, Any]]:
+    def load_last_session(self, scope: str = "") -> List[Dict[str, Any]]:
         row = self.conn.execute(
-            "SELECT data FROM sessions ORDER BY timestamp DESC LIMIT 1"
+            "SELECT data FROM sessions WHERE scope=? ORDER BY timestamp DESC LIMIT 1",
+            (scope or "",),
         ).fetchone()
         if row:
             return json.loads(row[0])
         return []
 
     @_locked
-    def load_sessions(self, limit: int = 10, offset: int = 0) -> List[Dict[str, Any]]:
-        rows = self.conn.execute(
-            "SELECT id, timestamp, data, metadata FROM sessions "
-            "ORDER BY timestamp DESC LIMIT ? OFFSET ?",
-            (limit, offset),
-        ).fetchall()
+    def load_sessions(
+        self,
+        limit: int = 10,
+        offset: int = 0,
+        scope: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT id, timestamp, data, metadata FROM sessions"
+        params: list = []
+        if scope is not None:
+            query += " WHERE scope=?"
+            params.append(scope)
+        query += " ORDER BY timestamp DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = self.conn.execute(query, params).fetchall()
         return [
             {"id": r[0], "timestamp": r[1], "data": json.loads(r[2]), "metadata": json.loads(r[3])}
             for r in rows
         ]
 
     @_locked
-    def get_session_count(self) -> int:
-        row = self.conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
+    def get_session_count(self, scope: Optional[str] = None) -> int:
+        if scope is None:
+            row = self.conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT COUNT(*) FROM sessions WHERE scope=?", (scope,)
+            ).fetchone()
         return row[0] if row else 0
 
     # =====================================================================
@@ -489,27 +526,33 @@ class MemoryStore:
     # =====================================================================
 
     @_locked
-    def save_summary(self, summary: str) -> None:
+    def save_summary(self, summary: str, scope: str = "") -> None:
         updated_at = _now_iso()
-        self.conn.execute("DELETE FROM summaries")
+        scope = scope or ""
+        self.conn.execute("DELETE FROM summaries WHERE scope=?", (scope,))
         self.conn.execute(
-            "INSERT INTO summaries (content, updated_at) VALUES (?, ?)",
-            (summary, updated_at),
+            "INSERT INTO summaries (content, updated_at, scope) VALUES (?, ?, ?)",
+            (summary, updated_at, scope),
         )
         self.conn.commit()
 
     @_locked
-    def load_summary(self) -> str:
+    def load_summary(self, scope: str = "") -> str:
         row = self.conn.execute(
-            "SELECT content FROM summaries ORDER BY updated_at DESC LIMIT 1"
+            "SELECT content FROM summaries WHERE scope=? ORDER BY updated_at DESC LIMIT 1",
+            (scope or "",),
         ).fetchone()
         return row[0] if row else ""
 
     @_locked
-    def load_all_summaries(self) -> List[Dict[str, str]]:
-        rows = self.conn.execute(
-            "SELECT content, updated_at FROM summaries ORDER BY updated_at DESC"
-        ).fetchall()
+    def load_all_summaries(self, scope: Optional[str] = None) -> List[Dict[str, str]]:
+        query = "SELECT content, updated_at FROM summaries"
+        params: list = []
+        if scope is not None:
+            query += " WHERE scope=?"
+            params.append(scope)
+        query += " ORDER BY updated_at DESC"
+        rows = self.conn.execute(query, params).fetchall()
         return [{"content": r[0], "updated_at": r[1]} for r in rows]
 
     # =====================================================================
@@ -526,14 +569,15 @@ class MemoryStore:
         importance: int = 5,
         session_id: Optional[int] = None,
         auto_embed: bool = True,
+        scope: str = "",
     ) -> int:
         now = _now_iso()
         tags_json = json.dumps(tags or [], ensure_ascii=False)
         cur = self.conn.execute(
             "INSERT INTO memory_entries "
-            "(session_id, key, value, tags, category, importance, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (session_id, key, value, tags_json, category, importance, now, now),
+            "(session_id, key, value, tags, category, importance, created_at, updated_at, scope) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, key, value, tags_json, category, importance, now, now, scope or ""),
         )
         entry_id = cur.lastrowid or 0
         self.conn.commit()
@@ -579,7 +623,7 @@ class MemoryStore:
     @_locked
     def get_entry(self, entry_id: int) -> Optional[MemoryEntry]:
         row = self.conn.execute(
-            "SELECT id, session_id, key, value, tags, category, importance, created_at, updated_at "
+            "SELECT id, session_id, key, value, tags, category, importance, created_at, updated_at, scope "
             "FROM memory_entries WHERE id=?",
             (entry_id,),
         ).fetchone()
@@ -610,8 +654,9 @@ class MemoryStore:
         category: Optional[str] = None,
         tags: Optional[List[str]] = None,
         limit: int = 100,
+        scope: Optional[str] = None,
     ) -> List[MemoryEntry]:
-        query = "SELECT id, session_id, key, value, tags, category, importance, created_at, updated_at FROM memory_entries WHERE 1=1"
+        query = "SELECT id, session_id, key, value, tags, category, importance, created_at, updated_at, scope FROM memory_entries WHERE 1=1"
         params: list = []
         if category:
             query += " AND category=?"
@@ -620,14 +665,26 @@ class MemoryStore:
             for tag in tags:
                 query += " AND tags LIKE ?"
                 params.append(f"%{tag}%")
+        if scope is not None:
+            query += " AND scope=?"
+            params.append(scope)
         query += " ORDER BY created_at DESC LIMIT ?"
         params.append(limit)
         rows = self.conn.execute(query, params).fetchall()
         return [self._row_to_entry(r) for r in rows]
 
     @_locked
-    def search_entries_keyword(self, query: str, limit: int = 20) -> List[MemoryEntry]:
-        """Search with a fixed SQL statement and bounded, parameterized token set."""
+    def search_entries_keyword(
+        self,
+        query: str,
+        limit: int = 20,
+        scopes: Optional[Sequence[str]] = None,
+    ) -> List[MemoryEntry]:
+        """Search with a fixed SQL statement and bounded, parameterized token set.
+
+        ``scopes`` restricts the search to one or more memory partitions;
+        ``None`` searches every partition.
+        """
         tokens = list(dict.fromkeys(re.findall(r"[\w\u00C0-\u024F]+", query.lower())))[:20]
         if not tokens:
             return []
@@ -641,16 +698,26 @@ class MemoryStore:
         # then exact match-count ranking in Python over a bounded candidate set.
         # A correlated COUNT subquery per row scans the whole table at scale.
         prefetch = min(max(bounded_limit * 10, 10), 100)
+        params: list = [tokens_json]
+        scope_clause = ""
+        if scopes is not None:
+            scope_list = [s or "" for s in scopes]
+            if not scope_list:
+                return []
+            scope_clause = " AND e.scope IN (" + ",".join("?" * len(scope_list)) + ")"
+            params.extend(scope_list)
+        params.append(prefetch)
         rows = self.conn.execute(
             "SELECT e.id, e.session_id, e.key, e.value, e.tags, e.category, "
-            "e.importance, e.created_at, e.updated_at "
+            "e.importance, e.created_at, e.updated_at, e.scope "
             "FROM memory_entries AS e, json_each(?) AS token "
-            "WHERE LOWER(e.key) LIKE '%' || token.value || '%' "
-            "OR LOWER(e.value) LIKE '%' || token.value || '%' "
-            "GROUP BY e.id "
+            "WHERE (LOWER(e.key) LIKE '%' || token.value || '%' "
+            "OR LOWER(e.value) LIKE '%' || token.value || '%')"
+            + scope_clause +
+            " GROUP BY e.id "
             "ORDER BY COUNT(DISTINCT token.value) DESC, e.importance DESC, "
             "e.updated_at DESC LIMIT ?",
-            (tokens_json, prefetch),
+            params,
         ).fetchall()
         entries = [self._row_to_entry(row) for row in rows]
         # IDF weighting inside the candidate pool: rare tokens (egypt, spider)
@@ -892,6 +959,7 @@ class MemoryStore:
             importance=row[6] or 5,
             created_at=row[7] or "",
             updated_at=row[8] or "",
+            scope=(row[9] if len(row) > 9 else "") or "",
         )
 
 
@@ -1310,8 +1378,19 @@ def load_knowledge(
                 _KB_SEEN[key] = ((st.st_mtime_ns, st.st_size), digest)
         except OSError:
             continue
+        # Repo KB is shared reference data; user-local overrides stay in the
+        # local scope so they are not handed to HTTP identities.
+        user_local = str(path).startswith(str(USER_KNOWLEDGE_DIR))
+        entry_scope = "" if user_local else KB_SCOPE
         try:
             if known.get(rel) == digest:
+                # Keep the partition of already ingested files in sync.
+                store.conn.execute(
+                    "UPDATE memory_entries SET scope=? WHERE category='kb' "
+                    "AND key=? AND scope<>?",
+                    (entry_scope, rel, entry_scope),
+                )
+                store.conn.commit()
                 continue
             bullets = _kb_bullets(path.read_text(encoding="utf-8"))
             store.conn.execute("DELETE FROM memory_entries WHERE category='kb' AND key=?", (rel,))
@@ -1323,7 +1402,8 @@ def load_knowledge(
                 # ponytail: no embeddings on bulk path — recall is keyword-only
                 # and nothing in agent/server/api consumes vectors.
                 store.add_entry(key=rel, value=text, tags=tags, category="kb",
-                                importance=_KB_IMPORTANCE, auto_embed=False)
+                                importance=_KB_IMPORTANCE, auto_embed=False,
+                                scope=entry_scope)
             store.conn.execute(
                 "INSERT OR REPLACE INTO kb_sources (path, sha256, entries, ingested_at)"
                 " VALUES (?, ?, ?, ?)",
@@ -1360,24 +1440,24 @@ def init_db() -> None:
     _get_store()
 
 
-def save_session(messages: List[Dict[str, Any]]) -> None:
-    """Save a full session to the database."""
-    _get_store().save_session(messages)
+def save_session(messages: List[Dict[str, Any]], scope: str = "") -> None:
+    """Save a full session to the database under one memory scope."""
+    _get_store().save_session(messages, scope=scope)
 
 
-def load_last_session() -> List[Dict[str, Any]]:
-    """Load the most recently saved session."""
-    return _get_store().load_last_session()
+def load_last_session(scope: str = "") -> List[Dict[str, Any]]:
+    """Load the most recently saved session of one scope."""
+    return _get_store().load_last_session(scope=scope)
 
 
-def save_summary(summary: str) -> None:
-    """Save or update the past-sessions summary."""
-    _get_store().save_summary(summary)
+def save_summary(summary: str, scope: str = "") -> None:
+    """Save or update the past-sessions summary of one scope."""
+    _get_store().save_summary(summary, scope=scope)
 
 
-def load_summary() -> str:
-    """Load the most recently saved summary."""
-    return _get_store().load_summary()
+def load_summary(scope: str = "") -> str:
+    """Load the most recently saved summary of one scope."""
+    return _get_store().load_summary(scope=scope)
 
 
 # ---------------------------------------------------------------------------
@@ -1395,7 +1475,7 @@ _PRUNE_INTERVAL_S = 3600
 _last_prune_ts = 0.0
 
 
-def save_turn(user_text: str, assistant_text: str) -> None:
+def save_turn(user_text: str, assistant_text: str, scope: str = "") -> None:
     """Persist one chat turn as a session row + one searchable entry."""
     global _last_prune_ts
     try:
@@ -1407,12 +1487,13 @@ def save_turn(user_text: str, assistant_text: str) -> None:
         store.save_session([
             {"role": "user", "content": user},
             {"role": "assistant", "content": assistant},
-        ])
+        ], scope=scope)
         store.add_entry(
             key=(user[:120] or "turn"),
             value=f"User: {user}\nAssistant: {assistant}"[: AUTOLOG_TURN_CHARS * 2],
             category="turn",
             importance=3,
+            scope=scope,
             # ponytail: no per-turn embedding — recall is keyword-only.
             auto_embed=False,
         )
@@ -1469,14 +1550,24 @@ def prune_sessions_older_than(days: int) -> int:
         return 0
 
 
-def recall_context(query: str, limit: int = RECALL_TOP_K, max_chars: int = RECALL_MAX_CHARS) -> str:
-    """Return a small 'Past context' block of relevant past turns/facts."""
+def recall_context(
+    query: str,
+    limit: int = RECALL_TOP_K,
+    max_chars: int = RECALL_MAX_CHARS,
+    scope: str = "",
+) -> str:
+    """Return a small 'Past context' block of relevant past turns/facts.
+
+    Only the caller's own scope is searched, plus the shared read-only
+    knowledge base — one identity never sees another identity's memories.
+    """
     try:
         tokens = [t for t in re.findall(r"[\w\u00C0-\u024F]+", (query or "").lower()) if len(t) > 2]
         if not tokens:
             return ""
         entries = _get_store().search_entries_keyword(
-            " ".join(tokens), limit=max(1, min(int(limit), 10))
+            " ".join(tokens), limit=max(1, min(int(limit), 10)),
+            scopes=_recall_scopes(scope),
         )
         lines = [
             f"- {e.key}: {e.value[:200]}".strip()
@@ -1490,16 +1581,35 @@ def recall_context(query: str, limit: int = RECALL_TOP_K, max_chars: int = RECAL
         return ""
 
 
-def forget_matching(key: str) -> int:
-    """Delete entries matching key; return how many were removed."""
+def _recall_scopes(scope: str = "") -> List[str]:
+    """Memory partitions visible to one scope: its own plus the shared KB."""
+    scopes = [scope or ""]
+    if KB_SCOPE not in scopes:
+        scopes.append(KB_SCOPE)
+    return scopes
+
+
+def forget_matching(key: str, scope: str = "") -> int:
+    """Delete entries matching key in one scope; return how many were removed.
+
+    Repeats the bounded search until nothing matches: a single batch would
+    leave entries behind once a store holds more than 100 matches.
+    """
     try:
         if not (key or "").strip():
             return 0
         store = _get_store()
-        entries = store.search_entries_keyword(key, limit=100)
-        for entry in entries:
-            if entry.id is not None:
+        removed = 0
+        seen: set = set()
+        while True:
+            entries = store.search_entries_keyword(key, limit=100, scopes=[scope or ""])
+            fresh = [e for e in entries if e.id is not None and e.id not in seen]
+            if not fresh:
+                break
+            for entry in fresh:
+                seen.add(entry.id)
                 store.delete_entry(entry.id)
-        return len(entries)
+                removed += 1
+        return removed
     except Exception:
         return 0

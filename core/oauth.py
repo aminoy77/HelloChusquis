@@ -54,7 +54,9 @@ def device_flow(device_url: str, token_url: str, client_id: str, scope: str,
     deadline = time.time() + min(expires_in, timeout)
     interval = max(interval, 1)
     while time.time() < deadline:
-        time.sleep(interval)
+        # Never sleep past the deadline: the server's interval may be longer
+        # than the remaining budget (poll_interval defaults to 5s).
+        time.sleep(min(interval, max(0.0, deadline - time.time())))
         try:
             tok = httpx.post(token_url, data={
                 "client_id": client_id,

@@ -20,6 +20,7 @@ from core.human_mouse import (
     get_human_mouse,
     get_cautious_human_mouse,
 )
+from tools.web_fetch import SsrFBlockedError, validate_url_safety
 
 logger = logging.getLogger("browser_agent")
 
@@ -247,6 +248,7 @@ class BrowserAgent:
         self._last_mouse_pos = (0, 0)
         self._pending_dialogs = asyncio.Queue()
         self._route_handlers = []
+        self._ssrf_guard = None
         self._health_check_interval = 10
         self._last_health_check = 0.0
 
@@ -406,6 +408,10 @@ class BrowserAgent:
         # using. Init script re-creates it on every navigation.
         if not self.config.headless:
             await self.context.add_init_script(_CURSOR_OVERLAY_JS)
+
+        # Install SSRF guard: intercept ALL requests including redirects.
+        # route.fallback() delegates to next handler, preserving other routes.
+        self._ssrf_guard = await self._install_ssrf_guard()
 
     async def _inject_full_stealth(self):
         """Inject comprehensive anti-detection scripts."""
@@ -1361,6 +1367,19 @@ class BrowserAgent:
 
     # ─── NETWORK ───────────────────────────────────────────────────
 
+    async def _install_ssrf_guard(self):
+        """Install context-level SSRF guard that validates every request including redirects."""
+        async def ssrf_guard(route):
+            url = route.request.url
+            try:
+                validate_url_safety(url)
+                await route.fallback()
+            except (SsrFBlockedError, ValueError):
+                await route.abort("blockedbyclient")
+
+        await self.context.route('**/*', ssrf_guard)
+        return ssrf_guard
+
     async def intercept_request(
         self,
         url_pattern: str = None,
@@ -1372,7 +1391,7 @@ class BrowserAgent:
                 if url_pattern and url_pattern in route.request.url:
                     await route.abort()
                 else:
-                    await route.continue_()
+                    await route.fallback()
 
             await self.context.route(
                 url_pattern or '**/*',
@@ -1393,9 +1412,11 @@ class BrowserAgent:
             await self.context.route(pattern, lambda route: route.abort())
 
     async def unblock_all_resources(self):
-        """Remove all route handlers."""
+        """Remove all route handlers, then re-install SSRF guard."""
         try:
             await self.context.unroute('**/*')
+            if self._ssrf_guard is not None:
+                self._ssrf_guard = await self._install_ssrf_guard()
         except Exception:
             pass
 

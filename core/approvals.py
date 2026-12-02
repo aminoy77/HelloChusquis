@@ -73,6 +73,8 @@ def redact_sensitive_data(value: Any) -> Any:
 
 _MUTATING_FILE_ACTIONS = frozenset({"write", "delete", "create_dir", "move", "append"})
 _MUTATING_BROWSER_ACTIONS = frozenset({
+    "click",
+    "double_click",
     "submit_form",
     "upload_file",
     "execute_script",

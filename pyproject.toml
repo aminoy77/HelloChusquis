@@ -52,13 +52,13 @@ py-modules = ["main", "cli"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core*", "tools*", "ui*", "web*", "api*", "workspace*"]
+include = ["core*", "tools*", "ui*", "web*", "api*", "workspace*", "MDknowledge"]
 exclude = ["tests*", "docs*"]
 
 [tool.setuptools.package-data]
 "web" = ["*.html", "*.png"]
 "core" = ["marketplace_catalog.json"]
-
+"MDknowledge" = ["**/*.md"]
 [tool.ruff]
 line-length = 120
 exclude = [".venv", "build", "dist"]

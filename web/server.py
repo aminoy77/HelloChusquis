@@ -241,26 +241,14 @@ class ConfigRequest(BaseModel):
 # --- Routes ---
 
 @app.get("/", response_class=HTMLResponse)
-async def root(http_request: Request):
+async def root():
     """Serve the UI with a per-response nonce for its single inline script."""
     nonce = secrets.token_urlsafe(18)
     html_path = Path(__file__).parent / "index.html"
     html = html_path.read_text(encoding="utf-8").replace("<script>", f'<script nonce="{nonce}">', 1)
-    # Instant local start: a loopback browser gets the token embedded in the
-    # page, so no manual key prompt. Remote clients still must authenticate.
-    # Gate on the Host header, not just the socket peer: a reverse proxy on
-    # this box (upstream = localhost) or a DNS-rebinding page must not receive
-    # the owner key.
-    peer = (http_request.client.host if http_request.client else "")
-    host_header = (http_request.headers.get("host") or "").lower()
-    host_name = host_header.rsplit(":", 1)[0] if ":" in host_header else host_header
-    host_name = host_name.strip("[]")
-    if (
-        AUTH_ENABLED
-        and peer in ("127.0.0.1", "::1", "localhost")
-        and host_name in ("127.0.0.1", "::1", "localhost")
-    ):
-        html = html.replace("</head>", f'<meta name="hc-token" content="{REQUIRED_API_KEY}"></head>', 1)
+    # The owner key is never embedded in the page: a loopback reverse proxy
+    # (upstream = localhost) or a DNS-rebinding page could otherwise read it
+    # from the HTML. The frontend asks for the key instead.
     csp = (
         "default-src 'self'; "
         f"script-src 'nonce-{nonce}'; "
@@ -630,8 +618,11 @@ def status(http_request: Request, live: bool = False):
     agent = _require_agent(http_request)
     providers = agent.pool.status(live=True) if live else agent.pool.status()
     plugins = [{"name": plugin["name"]} for plugin in agent.plugins]
-    summary = db_memory.load_summary()
-    sessions = db_memory._get_store().get_session_count()
+    # Memory is partitioned per session: never expose another identity's
+    # (or the local CLI's) summary through a shared HTTP endpoint.
+    scope = agent.memory_scope
+    summary = db_memory.load_summary(scope=scope)
+    sessions = db_memory._get_store().get_session_count(scope=scope)
     learnings = load_learnings()
     return {
         "agent_ready": True,

@@ -994,7 +994,7 @@ def edit_config(section: str = None):
     
     if section == "settings" or section is None:
         console.print("\n[bold cyan]Settings[/bold cyan]")
-        settings = config.get("settings", {})
+        settings = dict(config.get("settings") or {})
         
         reset_hours = IntPrompt.ask(
             "  Reset exhausted providers after how many hours?",
@@ -1011,13 +1011,13 @@ def edit_config(section: str = None):
             default=settings.get("workspace_dirs", [str(Path.home() / "workspace")])[0]
         )
         
-        config["settings"] = {
-            "provider_reset_hours": reset_hours,
-            "max_retries": 3,
-            "timeout_seconds": 15,
-            "workspace_dirs": [workspace],
-            "memory_retention_days": retention_days,
-        }
+        # Only the prompted keys are written: rebuilding the whole section
+        # silently dropped unrelated settings (e.g. thinking).
+        settings = dict(settings)
+        settings["provider_reset_hours"] = reset_hours
+        settings["workspace_dirs"] = [workspace]
+        settings["memory_retention_days"] = retention_days
+        config["settings"] = settings
     
     config_path = _save_config_securely(config)
     console.print(f"\n[#5eb97e]✓ Config saved to {config_path}[/#5eb97e]")

@@ -14,7 +14,13 @@ from core.identity import (
     default_store,
     parse_role,
 )
-from core.runtime import AgentBusyError, AgentNotReadyError, AgentRuntime
+from core.runtime import (
+    AgentBusyError,
+    AgentCapacityError,
+    AgentNotReadyError,
+    AgentRuntime,
+    SessionBusyError,
+)
 from tools.browser import browser_control_prompt
 from core.http_auth import (
     AuthMiddleware,
@@ -133,6 +139,22 @@ def _require_agent(http_request: Request | None = None):
         raise HTTPException(status_code=503, detail="All agent sessions are busy. Retry shortly.") from exc
 
 
+def _require_turn_agent(http_request: Request):
+    """Return the session agent with its turn lock already held."""
+    principal = current_principal(http_request)
+    scoped_session_id = f"api:{principal.id}:{_session_id(http_request)}"
+    try:
+        return runtime.get_for_turn(scoped_session_id, role=principal.role)
+    except AgentNotReadyError as exc:
+        logger.warning("Agent runtime requested before ready: %s", exc)
+        raise HTTPException(status_code=503, detail="Agent runtime is not ready. Complete setup and retry.") from exc
+    except AgentCapacityError as exc:
+        logger.warning("Agent session capacity exhausted: %s", exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except SessionBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 class ChatRequest(BaseModel):
     message: str
     stream: bool = True
@@ -210,7 +232,8 @@ def liveness_probe():
 
 
 @app.get("/status")
-def get_status():
+def get_status(http_request: Request):
+    require_permission(http_request, Permission.READ_STATE)
     if not runtime.is_ready:
         return {
             "agent_ready": False,
@@ -219,11 +242,14 @@ def get_status():
             "plugins": [],
             "error": "Runtime unavailable",
         }
-    agent = _require_agent()
+    agent = _require_agent(http_request)
     try:
         import core.db_memory as db_memory
-        summary = db_memory.load_summary()
-        sessions = db_memory._get_store().get_session_count()
+        # Memory is partitioned per session: never expose another identity's
+        # (or the local CLI's) summary through a shared HTTP endpoint.
+        scope = agent.memory_scope
+        summary = db_memory.load_summary(scope=scope)
+        sessions = db_memory._get_store().get_session_count(scope=scope)
     except Exception:
         summary, sessions = "", 0
     return {
@@ -306,9 +332,7 @@ def decide_approval(
 ):
     """Approve or reject one pending action and execute only after approval."""
     require_permission(http_request, Permission.APPROVE)
-    agent = _require_agent(http_request)
-    if not agent.try_acquire_turn():
-        raise HTTPException(status_code=409, detail="This conversation is already processing another request")
+    agent = _require_turn_agent(http_request)
     try:
         approval = agent.decide_approval(request_id, decision.approve)
         if not decision.approve:
@@ -364,9 +388,7 @@ def chat(request: ChatRequest, http_request: Request):
         )
 
     logger.info("Chat request from %s (stream=%s)", ip, request.stream)
-    agent = _require_agent(http_request)
-    if not agent.try_acquire_turn():
-        raise HTTPException(status_code=409, detail="This conversation is already processing another request")
+    agent = _require_turn_agent(http_request)
 
     if request.stream:
         return StreamingResponse(
@@ -416,9 +438,7 @@ def chat_stream(request: ChatRequest, http_request: Request):
             headers={"Retry-After": str(int(retry) + 1)},
         )
 
-    agent = _require_agent(http_request)
-    if not agent.try_acquire_turn():
-        raise HTTPException(status_code=409, detail="This conversation is already processing another request")
+    agent = _require_turn_agent(http_request)
     return StreamingResponse(
         _sse_generator(agent, request.message, release_turn=True,
                        provider=request.provider, model=request.model),
@@ -478,9 +498,7 @@ def feedback(request: FeedbackRequest, http_request: Request):
 @app.post("/clear")
 def clear_history(http_request: Request):
     require_permission(http_request, Permission.CHAT)
-    agent = _require_agent(http_request)
-    if not agent.try_acquire_turn():
-        raise HTTPException(status_code=409, detail="This conversation is already processing another request")
+    agent = _require_turn_agent(http_request)
     try:
         result = agent.clear_conversation()
         return {"status": "ok", "message": "History cleared", **result}

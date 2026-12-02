@@ -1711,14 +1711,10 @@
         closeOverlays();
     }
 
-    // ---------- auth (instant on loopback: server embeds the token) ----------
-    async function initAuth() {
-        // Loopback pages get the token server-side via <meta name="hc-token">:
-        // no prompt, instant connect. Remote clients fall through to the prompt.
-        const embedded = document.querySelector('meta[name="hc-token"]');
-        if (embedded && embedded.content && !state.token) {
-            state.token = embedded.content;
-        }
+    // ---------- auth (instant on loopback: server embeds the token) ----------    async function initAuth() {
+        // The server never embeds the owner key in the page: a loopback
+        // reverse proxy or a DNS-rebinding page could read it from the HTML.
+        // The key comes from the browser's storage or from an explicit prompt.
         let authRequired = false;
         try {
             const j = await fetchJson('/auth/check');
