@@ -1214,7 +1214,11 @@ class Agent:
             "human-like. Cookies are rejected and ads/intros skipped automatically; "
             "CAPTCHA must be solved by the user in the visible window. Use `skill show` "
             "with name `browser-control` for the full recipe. "
+<<<<<<< Updated upstream
             "Other tools: `web_search` (keyless web results), `hf_search` (Hugging Face datasets: query or rows, token stored locally), `web_fetch` (read a URL), "
+=======
+            "Other tools: `web_search` (keyless web results), `web_fetch` (read a URL), "
+>>>>>>> Stashed changes
             "`shell` (local commands), `files` (workspace files), `code` (run code), "
             "`mcp` (connected MCP servers), `speak`, `media`, and `skill` "
             "(list/show installed skills). Pick the right tool instead of guessing; "

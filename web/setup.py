@@ -11,7 +11,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from core.provider import validate_provider_base_url
+<<<<<<< Updated upstream
 from tools.hf_search import set_token
+=======
+>>>>>>> Stashed changes
 from core.setup import (
     KNOWN_PROVIDERS,
     SYSTEM_PROMPT,
@@ -90,6 +93,7 @@ def setup_state(config: dict) -> dict:
             ),
             None,
         )
+<<<<<<< Updated upstream
         configured.append(
             {
                 "name": (catalog_entry or {}).get("name", str(provider.get("name") or "Unknown")),
@@ -99,6 +103,18 @@ def setup_state(config: dict) -> dict:
                 "key_configured": bool(provider.get("api_key")),
             }
         )
+=======
+        if catalog_entry:
+            configured.append(
+                {
+                    "name": catalog_entry["name"],
+                    "base_url": str(provider.get("base_url") or catalog_entry["base_url"]),
+                    "model": provider.get("model", ""),
+                    "priority": provider.get("priority", 0),
+                    "key_configured": bool(provider.get("api_key")),
+                }
+            )
+>>>>>>> Stashed changes
     return {
         "catalog": catalog,
         "provider": matched.get("name", ""),
@@ -106,7 +122,10 @@ def setup_state(config: dict) -> dict:
         "key_configured": bool((existing or {}).get("api_key")),
         "configured_providers": configured,
         "configured_count": len(providers),
+<<<<<<< Updated upstream
         "hf_token_configured": (Path.home() / ".hellochusquis" / "hf_token").is_file(),
+=======
+>>>>>>> Stashed changes
         "settings": {
             key: settings.get(key, default)
             for key, default in {
@@ -206,6 +225,59 @@ def save_provider_config(config: dict, payload: dict) -> dict:
     if isinstance(hf_token, str) and hf_token.strip():
         set_token(hf_token)
 
+    _save_config_securely(updated)
+    return updated
+
+
+def _provider_list(config: dict) -> list:
+    providers = config.get("providers", [])
+    if isinstance(providers, dict):
+        return list(providers.values())
+    return providers if isinstance(providers, list) else []
+
+
+def delete_provider_config(config: dict, payload: dict) -> dict:
+    """Remove a configured provider by name or base URL."""
+    target = str(payload.get("name") or "").strip()
+    if not target:
+        raise ValueError("Choose a provider to remove.")
+    updated = copy.deepcopy(config)
+    providers = _provider_list(updated)
+    remaining = [
+        p for p in providers
+        if str(p.get("name")) != target
+        and str(p.get("base_url") or "").rstrip("/") != target.rstrip("/")
+    ]
+    if len(remaining) == len(providers):
+        raise ValueError("Provider not found.")
+    updated["providers"] = remaining
+    _save_config_securely(updated)
+    return updated
+
+
+def save_settings_config(config: dict, payload: dict) -> dict:
+    """Persist allowlisted runtime settings from the local setup page."""
+    updated = copy.deepcopy(config)
+    settings = updated.get("settings")
+    if not isinstance(settings, dict):
+        settings = updated["settings"] = {}
+    limits = {
+        "timeout_seconds": (1, 600),
+        "max_retries": (0, 20),
+        "provider_reset_hours": (0, 168),
+        "memory_retention_days": (1, 3650),
+    }
+    for key, (low, high) in limits.items():
+        if key not in payload:
+            continue
+        value = payload[key]
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not low <= value <= high:
+            raise ValueError(f"{key} must be between {low} and {high}.")
+        settings[key] = value
+    if "thinking" in payload:
+        if payload["thinking"] not in ("auto", "on", "off"):
+            raise ValueError("thinking must be auto, on or off.")
+        settings["thinking"] = payload["thinking"]
     _save_config_securely(updated)
     return updated
 
@@ -420,6 +492,7 @@ class _SetupHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+<<<<<<< Updated upstream
         if request.path == "/api/hf-token":
             token = payload.get("token", "")
             if token and (not isinstance(token, str) or len(token) > 10_000):
@@ -436,6 +509,8 @@ class _SetupHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+=======
+>>>>>>> Stashed changes
         if request.path == "/api/settings":
             try:
                 self.server.config = save_settings_config(self.server.config, payload)
