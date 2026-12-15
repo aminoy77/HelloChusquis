@@ -176,7 +176,8 @@ class AgentRuntime:
             if not agent.try_acquire_turn():
                 raise SessionBusyError(
                     "This conversation is already processing another request"
-                )            return agent
+                )
+            return agent
 
     @staticmethod
     def _dispose_agent(agent: Agent) -> None:
