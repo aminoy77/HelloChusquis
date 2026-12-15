@@ -37,6 +37,7 @@ class _Agent:
     def __init__(self):
         self.pool = _Pool()
         self.plugins = []
+        self.memory_scope = ""
         self.turn_available = True
         self.turn_acquisitions = 0
         self.turn_releases = 0

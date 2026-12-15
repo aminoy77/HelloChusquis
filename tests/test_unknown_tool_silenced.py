@@ -31,6 +31,7 @@ def _agent(pool):
     agent.skills = SimpleNamespace(skills_prompt_section=lambda: "")
     agent.plugins = []
     agent.role = None
+    agent.memory_scope = ""
     agent._session_id = "test-session"
     agent._pending_tool_results = []
     agent._loop_session_state = object()
