@@ -25,19 +25,21 @@ class TestRateLimiterBounds(unittest.TestCase):
 
     def test_active_clients_are_not_evicted_mid_window(self):
         # Audit #20: evicting an active client resets a victim's counter
-        # mid-brute-force. Capacity pressure may only drop idle clients.
+        # mid-brute-force. Capacity pressure may only drop idle clients. When
+        # every tracked client is still active, a new client is rejected rather
+        # than evicting an active one or growing the table past the bound.
         limiter = self._limiter(requests_per_minute=2, max_clients=2)
 
         self.assertTrue(limiter.is_allowed("first"))
         self.now += 1
         self.assertTrue(limiter.is_allowed("second"))
         self.now += 1
-        self.assertTrue(limiter.is_allowed("third"))
+        self.assertFalse(limiter.is_allowed("third"))
 
-        self.assertEqual(limiter.client_count, 3)
+        self.assertEqual(limiter.client_count, 2)
         self.assertIn("first", limiter._hits)
         self.assertIn("second", limiter._hits)
-        self.assertIn("third", limiter._hits)
+        self.assertNotIn("third", limiter._hits)
 
     def test_idle_clients_are_evicted_under_capacity_pressure(self):
         limiter = self._limiter(requests_per_minute=2, max_clients=2)
