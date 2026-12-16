@@ -9,6 +9,8 @@
 import asyncio
 import json
 
+import pytest
+
 
 class _CM:
     def __init__(self, resp): self._resp = resp
@@ -36,14 +38,30 @@ except ImportError:  # pragma: no cover
     _FakeAiohttp = None
 
 
+class _FakeResp:
+    def __init__(self, text): self.text = text
+
+
+try:
+    import httpx
+    class _FakeHttpx(httpx.AsyncClient):
+        def __init__(self, responder): self.responder = responder; self.posted = []
+        async def post(self, url, content=None, **kw):
+            msg = json.loads(content)
+            self.posted.append(msg)
+            return _FakeResp(self.responder(msg))
+except ImportError:  # pragma: no cover
+    _FakeHttpx = None
+
+
 class _FakeSession:
-    """httpx-like fallback session that echoes a JSON-RPC response."""
-    def __init__(self, responder): self.responder = responder; self.posted = []
-    def post(self, url, content=None, **kw):
-        async def _go():
-            self.posted.append(json.loads(content))
-            return _FakeResponse(self.responder(json.loads(content)))
-        return _go()
+    """Fallback fake matching the httpx client path (used when aiohttp absent)."""
+    def __init__(self, responder):
+        if _FakeHttpx is None:  # pragma: no cover
+            pytest.skip("need aiohttp or httpx to fake the HTTP transport")
+        self._impl = _FakeHttpx(responder)
+        self.posted = self._impl.posted
+    def __getattr__(self, name): return getattr(self._impl, name)
 
 
 def _http_transport(responder):
@@ -51,6 +69,8 @@ def _http_transport(responder):
     t = object.__new__(HTTPTransport)
     if _FakeAiohttp is not None:
         t._session = _FakeAiohttp(responder)
+    elif _FakeHttpx is not None:
+        t._session = _FakeHttpx(responder)
     else:
         t._session = _FakeSession(responder)
     t._connected = True
