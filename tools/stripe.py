@@ -47,11 +47,23 @@ def _invoice_lines(items: object) -> list:
 
 
 async def create_invoice(customer: str, items: list, api_key: str) -> dict:
-    """Create a Stripe invoice with a bounded list of invoice lines."""
+    """Create a Stripe invoice.
+
+    Stripe has no ``lines`` array on /v1/invoices; line items are created
+    separately via /v1/invoiceitems and then the invoice is created.
+    """
+    lines = _invoice_lines(items)
     async with AsyncClient(**_client_kwargs()) as client:
+        for item in lines:
+            resp = await client.post(
+                "https://api.stripe.com/v1/invoiceitems",
+                json={**item, "customer": customer},
+                auth=(api_key, ""),
+            )
+            resp.raise_for_status()
         response = await client.post(
             "https://api.stripe.com/v1/invoices",
-            json={"customer": customer, "lines": _invoice_lines(items)},
+            json={"customer": customer},
             auth=(api_key, ""),
         )
         response.raise_for_status()
@@ -144,9 +156,16 @@ def _run_sync(action: str, api_key: str, kwargs: dict) -> str:
     try:
         with httpx.Client(**_client_kwargs()) as client:
             if action == "create_invoice":
+                customer = kwargs.get("customer", "")
+                for item in _invoice_lines(kwargs.get("items", [])):
+                    client.post(
+                        "https://api.stripe.com/v1/invoiceitems",
+                        json={**item, "customer": customer},
+                        auth=(api_key, ""),
+                    ).raise_for_status()
                 response = client.post(
                     "https://api.stripe.com/v1/invoices",
-                    json={"customer": kwargs.get("customer", ""), "lines": _invoice_lines(kwargs.get("items", []))},
+                    json={"customer": customer},
                     auth=(api_key, ""),
                 )
             elif action == "get_invoice":

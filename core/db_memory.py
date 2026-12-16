@@ -1420,6 +1420,23 @@ def load_knowledge(
             total += len(bullets)
         except Exception:
             continue
+    # Drop KB sources/entries for files that no longer exist (deleted or moved).
+    try:
+        current = {rel for rel, _ in collect_knowledge_files(repo_dir, user_dir)}
+        stale = [path for path in known if path not in current]
+        if stale:
+            placeholders = ",".join("?" * len(stale))
+            store.conn.execute(
+                f"DELETE FROM memory_entries WHERE category='kb' AND key IN ({placeholders})",
+                stale,
+            )
+            store.conn.execute(
+                f"DELETE FROM kb_sources WHERE path IN ({placeholders})",
+                stale,
+            )
+            store.conn.commit()
+    except Exception:
+        pass
     return total
 
 

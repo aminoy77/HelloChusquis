@@ -38,7 +38,7 @@ async def _run_async(action: str, token: str, kwargs: dict) -> str:
     elif action == "create_channel":
         return await create_channel(kwargs.get("guild_id", ""), kwargs.get("name", ""), kwargs.get("type", 0), token)
     elif action == "list_channels":
-        return await get_guild_members(kwargs.get("guild_id", ""), _member_limit(kwargs.get("limit", 20)), token)
+        return await get_guild_channels(kwargs.get("guild_id", ""), _member_limit(kwargs.get("limit", 20)), token)
     else:
         return f"Error: Unknown action '{action}'. Available: send_message, send_embed, create_channel, list_channels"
 
@@ -108,6 +108,14 @@ async def add_reaction(channel_id: str, message_id: str, emoji: str, access_toke
     async with AsyncClient() as client:
         await client.put(url, headers={"Authorization": f"Bot {access_token}"})
         return {"reacted": True}
+
+
+async def get_guild_channels(guild_id: str, limit: int, access_token: str) -> dict:
+    """List Discord guild channels."""
+    url = f"https://discord.com/api/v10/guilds/{guild_id}/channels"
+    async with AsyncClient(timeout=30, follow_redirects=False) as client:
+        r = await client.get(url, params={"limit": _member_limit(limit)}, headers={"Authorization": f"Bot {access_token}"})
+        return r.json()
 
 
 async def get_guild_members(guild_id: str, limit: int, access_token: str) -> dict:
