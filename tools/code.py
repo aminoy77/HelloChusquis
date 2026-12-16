@@ -105,16 +105,26 @@ class CodeTool(BaseTool):
                 returncode = process.wait(timeout=self.TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                stdout_reader.join()
-                stderr_reader.join()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                # Bound the readers: a detached child may hold the pipes open
+                # (and escape the group via setsid), so join with a deadline
+                # instead of blocking until the child exits.
+                for reader in (stdout_reader, stderr_reader):
+                    reader.join(timeout=self.TIMEOUT_SECONDS + 2)
                 return ToolResult(
                     success=False,
                     output="",
                     error=f"Code execution timed out after {self.TIMEOUT_SECONDS} seconds",
                 )
-            stdout_reader.join()
-            stderr_reader.join()
+            for reader in (stdout_reader, stderr_reader):
+                reader.join(timeout=self.TIMEOUT_SECONDS + 5)
 
             output = self._format_stream(stdout, stdout_truncated[0]).rstrip()
             error = self._format_stream(stderr, stderr_truncated[0]).rstrip()

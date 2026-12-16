@@ -36,10 +36,8 @@ def test_cli_setup_quick_calls_quick_setup(monkeypatch):
 
 
 def test_pyproject_includes_web_assets():
-    import tomllib
-    data = tomllib.loads(Path("pyproject.toml").read_text())
-    web_data = data["tool"]["setuptools"]["package-data"]["web"]
-    assert "assets/*.png" in web_data
+    text = Path("pyproject.toml").read_text()
+    assert '"web" = ["*.html", "*.png", "assets/*.png"]' in text
 
 
 def test_wheel_contains_web_logo(tmp_path):
@@ -117,3 +115,26 @@ def test_subagent_isolated_captures_diff_before_cleanup(tmp_path, monkeypatch):
     res = run_one(StubPool(), [], lambda *a, **k: None, subdef, "task",
                   isolated=True, repo=str(repo))
     assert "changed.txt" in res.output
+
+def test_code_tool_timeout_returns_with_detached_child():
+    # A detached child (setsid) inherits the stdout/stderr pipes and keeps them
+    # open; the readers must not join() unbounded or run() hangs past the timeout.
+    from tools.code import CodeTool
+
+    class FastTool(CodeTool):
+        TIMEOUT_SECONDS = 1
+
+    code = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'],\n"
+        "                 start_new_session=True)\n"
+        "time.sleep(30)\n"
+    )
+    tool = FastTool()
+    tool.TIMEOUT_SECONDS = 1
+    import time as t
+    start = t.monotonic()
+    res = tool.run(code)
+    elapsed = t.monotonic() - start
+    assert res.success is False
+    assert elapsed < 12, f"run() blocked for {elapsed:.1f}s (unbounded reader join)"
