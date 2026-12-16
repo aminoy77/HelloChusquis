@@ -27,8 +27,12 @@ class TestWorkspaceManagerSecurity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as workspace:
             manager = WorkspaceManager([workspace])
             outside = str(Path(workspace).parent / "nope.txt")
+            # Silence the interactive access prompt output: this test exercises
+            # the TTY prompt path (EOF handling), and the "wants access to"
+            # banner is intended for real users, not test output.
             with patch.object(sys.stdin, "isatty", return_value=True), \
-                 patch("workspace.manager.Confirm.ask", side_effect=EOFError):
+                 patch("workspace.manager.Confirm.ask", side_effect=EOFError), \
+                 patch("workspace.manager.console"):
                 self.assertFalse(manager.request_access(outside))
 
 

@@ -20,9 +20,18 @@ import core.marketplace as marketplace
 from tools.shopify import _inventory_quantity
 
 
+class _QuietConsole:
+    """Stands in for workspace.manager.console so prompt output stays out of
+    test logs (the banner is intended for real users on a TTY)."""
+
+    def print(self, *args, **kwargs):
+        pass
+
+
 def test_request_access_defaults_to_deny(monkeypatch, tmp_path):
     protected = tmp_path / "private"
     manager = wm.WorkspaceManager([str(tmp_path / "allowed")])
+    monkeypatch.setattr(wm, "console", _QuietConsole())
     calls = {}
 
     def fake_ask(question, default=False):
@@ -39,6 +48,7 @@ def test_request_access_defaults_to_deny(monkeypatch, tmp_path):
 def test_request_access_explicit_yes_grants(monkeypatch, tmp_path):
     protected = tmp_path / "private2"
     manager = wm.WorkspaceManager([str(tmp_path / "allowed")])
+    monkeypatch.setattr(wm, "console", _QuietConsole())
     monkeypatch.setattr(wm.Confirm, "ask", lambda question, default=False: True)
     monkeypatch.setattr(sys, "stdin", type("S", (), {"isatty": lambda self: True})())
     assert manager.request_access(str(protected)) is True
