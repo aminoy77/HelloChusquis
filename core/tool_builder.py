@@ -363,17 +363,33 @@ def _generate_openapi_tool(
             keyword = 'if' if first_op else 'elif'
             first_op = False
             
+            body_fields = []
+            rschema = (op.get('request_body') or {}).get('schema') or {}
+            props = rschema.get('properties') or {}
+            if isinstance(props, dict) and props:
+                body_fields = [str(k) for k in props.keys()]
+            if body_fields:
+                fields_lit = ", ".join(repr(f) for f in body_fields)
+                data_line = f"data = {{k: kwargs[k] for k in [{fields_lit}] if k in kwargs}}"
+                call_line = (f"r = httpx.{op['method'].lower()}"
+                             f"(url, headers=headers, params=params, json=data, timeout=30)")
+            else:
+                data_line = "data = None"
+                call_line = (f"r = httpx.{op['method'].lower()}"
+                             f"(url, headers=headers, params=params, timeout=30)")
             handler = f'''            {keyword} action == {op_id!r}:
                 # {summary}
+                from urllib.parse import quote
                 url = f"{{base_url}}" + {path!r}
                 params = {{}}
                 for p in [{", ".join(repr(p) for p in query_params)}]:
-                    if kwargs.get(p):
+                    if kwargs.get(p) is not None:
                         params[p] = kwargs.get(p)
                 for p in [{", ".join(repr(p) for p in path_params)}]:
-                    if kwargs.get(p):
-                        url = url.replace('{{' + p + '}}', str(kwargs.get(p)))
-                r = httpx.{op['method'].lower()}(url, headers=headers, params=params, timeout=30)
+                    if kwargs.get(p) is not None:
+                        url = url.replace('{{' + p + '}}', quote(str(kwargs.get(p)), safe=''))
+                {data_line}
+                {call_line}
                 r.raise_for_status()
                 return ToolResult(success=True, output=json.dumps(r.json(), default=str), data=r.json())'''
             

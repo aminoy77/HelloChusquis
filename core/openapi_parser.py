@@ -167,6 +167,11 @@ class OpenAPIParser:
                 
                 operation = path_item[method]
                 
+                # Merge path-level parameters with operation-level ones;
+                # operation parameters override same (name, in) entries.
+                merged_params = self._merge_parameters(
+                    path_item.get('parameters') or [], operation.get('parameters') or [])
+                
                 # Extract operation details
                 op_data = {
                     'operation_id': operation.get('operationId', f"{method}_{path.replace('/', '_')}"),
@@ -174,7 +179,7 @@ class OpenAPIParser:
                     'path': path,
                     'summary': operation.get('summary', ''),
                     'description': operation.get('description', ''),
-                    'parameters': self._extract_parameters(operation.get('parameters', [])),
+                    'parameters': self._extract_parameters(merged_params),
                     'request_body': self._extract_request_body(operation.get('requestBody')),
                     'responses': self._extract_responses(operation.get('responses', {}))
                 }
@@ -183,6 +188,20 @@ class OpenAPIParser:
         
         return operations
     
+    @staticmethod
+    def _merge_parameters(path_item_params: List[Dict], operation_params: List[Dict]) -> List[Dict]:
+        """Merge path-item and operation parameters; operation wins on (name, in)."""
+        merged = [dict(p) for p in (path_item_params or [])]
+        index = {(p.get('name'), p.get('in')): i for i, p in enumerate(merged)}
+        for p in operation_params or []:
+            key = (p.get('name'), p.get('in'))
+            if key in index:
+                merged[index[key]] = dict(p)
+            else:
+                index[key] = len(merged)
+                merged.append(dict(p))
+        return merged
+
     def _extract_parameters(self, params: List[Dict]) -> List[Dict[str, Any]]:
         """Extract parameter information."""
         extracted = []
