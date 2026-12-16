@@ -18,7 +18,7 @@ from typing import Literal
 
 from core.identity import Permission, Principal
 from core.provider import validate_provider_base_url
-from core.runtime import AgentBusyError, AgentNotReadyError, AgentRuntime
+from core.runtime import NOT_READY_DETAIL, AgentBusyError, AgentNotReadyError, AgentRuntime
 from core.version import __version__
 from tools.browser import browser_control_prompt
 import core.db_memory as db_memory
@@ -156,7 +156,7 @@ def _require_agent(http_request: Request | None = None):
         return runtime.get(session_id=scoped_session_id, role=principal.role)
     except AgentNotReadyError as exc:
         logger.warning("Agent runtime requested before ready: %s", exc)
-        raise HTTPException(status_code=503, detail="Agent runtime is not ready. Complete setup and retry.") from exc
+        raise HTTPException(status_code=503, detail=NOT_READY_DETAIL) from exc
     except AgentBusyError as exc:
         logger.warning("Agent sessions exhausted: %s", exc)
         raise HTTPException(status_code=503, detail="All agent sessions are busy. Retry shortly.") from exc

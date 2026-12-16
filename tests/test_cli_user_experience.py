@@ -56,6 +56,32 @@ class TestCliUserExperience(unittest.TestCase):
         self.assertIn("setup required", output.lower())
         self.assertIn("Integration contracts: 0/0 passed", output)
 
+    def test_first_run_hint_names_the_setup_command(self):
+        with patch("core.setup.ensure_config", side_effect=FileNotFoundError), \
+                patch("builtins.print") as printer:
+            cli._first_run_hint()
+
+        output = "\n".join(str(call.args[0]) for call in printer.call_args_list if call.args)
+        self.assertIn("hellochusquis setup", output)
+        self.assertIn("--quick", output)
+
+    def test_first_run_hint_is_silent_when_configured(self):
+        with patch("core.setup.ensure_config", return_value={"providers": []}), \
+                patch("builtins.print") as printer:
+            cli._first_run_hint()
+
+        printer.assert_not_called()
+
+    def test_web_start_shows_first_run_hint_without_config(self):
+        with patch.object(sys, "argv", ["hellochusquis", "web", "--no-browser"]), patch(
+            "core.setup.ensure_config", side_effect=FileNotFoundError
+        ), patch("web.server.start"), patch("builtins.print") as printer:
+            cli.main()
+
+        output = "\n".join(str(call.args[0]) for call in printer.call_args_list if call.args)
+        self.assertIn("hellochusquis setup", output)
+        self.assertIn("Starting HelloChusquis web interface", output)
+
     def test_api_defaults_to_loopback_host(self):
         with patch.object(sys, "argv", ["hellochusquis", "api"]), patch(
             "uvicorn.run"

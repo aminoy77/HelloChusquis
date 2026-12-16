@@ -33,6 +33,27 @@ def pick_free_port(host="127.0.0.1"):
         s.close()
 
 
+def _first_run_hint() -> None:
+    """Print first-run guidance when no provider configuration exists yet.
+
+    The web/api servers deliberately stay alive before setup, but a bare
+    "Agent runtime is not ready" 503 gives a first-time user no next step.
+    Never fatal: this only adds a hint before the server starts.
+    """
+    from core.setup import ensure_config
+
+    try:
+        ensure_config(interactive=False)
+    except FileNotFoundError:
+        print("No provider configuration found yet — first run detected.")
+        print("  Run 'hellochusquis setup' to configure a provider (browser wizard),")
+        print("  or 'hellochusquis --quick' for a quick OpenRouter setup.")
+        print("  The server will start anyway; chat stays disabled until setup completes.")
+    except Exception:
+        # Any other config problem is reported by the runtime itself.
+        pass
+
+
 def _print_contract_summary() -> int:
     """Print offline integration-contract results and return a shell-style status."""
     from core.integration_contracts import check_integration_contracts, contract_summary
@@ -348,6 +369,7 @@ def main():
 
     if args.command == "web":
         from web.server import start
+        _first_run_hint()
         host = args.host or "127.0.0.1"
         port = args.port or 7272
 
@@ -420,6 +442,7 @@ def main():
     if args.command == "api":
         from api.main import app
         import uvicorn
+        _first_run_hint()
         host = args.host or "127.0.0.1"
         port = args.port or 8080
         if port == 8080:

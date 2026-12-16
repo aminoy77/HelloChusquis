@@ -15,6 +15,7 @@ from core.identity import (
     parse_role,
 )
 from core.runtime import (
+    NOT_READY_DETAIL,
     AgentBusyError,
     AgentCapacityError,
     AgentNotReadyError,
@@ -133,7 +134,7 @@ def _require_agent(http_request: Request | None = None):
         return runtime.get(session_id=scoped_session_id, role=principal.role)
     except AgentNotReadyError as exc:
         logger.warning("Agent runtime requested before ready: %s", exc)
-        raise HTTPException(status_code=503, detail="Agent runtime is not ready. Complete setup and retry.") from exc
+        raise HTTPException(status_code=503, detail=NOT_READY_DETAIL) from exc
     except AgentBusyError as exc:
         logger.warning("Agent sessions exhausted: %s", exc)
         raise HTTPException(status_code=503, detail="All agent sessions are busy. Retry shortly.") from exc
@@ -147,7 +148,7 @@ def _require_turn_agent(http_request: Request):
         return runtime.get_for_turn(scoped_session_id, role=principal.role)
     except AgentNotReadyError as exc:
         logger.warning("Agent runtime requested before ready: %s", exc)
-        raise HTTPException(status_code=503, detail="Agent runtime is not ready. Complete setup and retry.") from exc
+        raise HTTPException(status_code=503, detail=NOT_READY_DETAIL) from exc
     except AgentCapacityError as exc:
         logger.warning("Agent session capacity exhausted: %s", exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
