@@ -94,9 +94,14 @@ class TestHttpErrorSanitization(unittest.TestCase):
             self.assertNotIn(_SECRET_DETAIL, response.text)
 
     def test_approval_error_is_sanitized_on_both_http_surfaces(self):
+        # api/main.py acquires the session turn via _require_turn_agent while
+        # web/server.py uses _require_agent + try_acquire_turn; patch the
+        # helper each endpoint actually calls (or the real runtime returns
+        # 503 and the sanitization path is never exercised).
+        helpers = {api_main: "_require_turn_agent", web_server: "_require_agent"}
         for module in (api_main, web_server):
             with self.subTest(module=module.__name__), patch.object(
-                module, "_require_agent", return_value=_MissingApprovalAgent()
+                module, helpers[module], return_value=_MissingApprovalAgent()
             ):
                 response = TestClient(module.app).post(
                     "/approvals/approval-id",

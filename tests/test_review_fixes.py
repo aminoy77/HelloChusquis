@@ -60,6 +60,7 @@ def test_stream_run_partial_then_error(monkeypatch):
                                     optimize_context=lambda max_tokens=0: [])
     agent.session_manager = SimpleNamespace(append_message=lambda *a: None)
     agent._session_id = "t"
+    agent.memory_scope = ""
     agent._pending_tool_results = []
     agent.tools_schema = None
     agent._build_messages = lambda: [{"role": "user", "content": "analyze this log"}]

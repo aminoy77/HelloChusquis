@@ -15,6 +15,7 @@ def _agent():
                                     get_user_inputs=lambda: ["goal"])
     agent.session_manager = SimpleNamespace(append_message=lambda *a, **k: None)
     agent._session_id = "t"
+    agent.memory_scope = ""
     agent.tools_schema = None
     agent._build_messages = lambda: [{"role": "user", "content": "hi"}]
     return agent

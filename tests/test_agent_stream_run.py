@@ -15,6 +15,7 @@ def test_stream_run_yields_real_chunks(monkeypatch):
     agent.session_manager = type("S", (), {
         "append_message": staticmethod(lambda *a, **k: None)})()
     agent._session_id = "t"
+    agent.memory_scope = ""
     agent.tools_schema = None
     agent._build_messages = lambda: [{"role": "user", "content": "summarize the log"}]
 
@@ -51,6 +52,7 @@ def test_stream_run_yields_tool_result_events(monkeypatch):
     agent.session_manager = type("S", (), {
         "append_message": staticmethod(lambda *a, **k: None)})()
     agent._session_id = "t"
+    agent.memory_scope = ""
     agent._build_messages = lambda: [{"role": "user", "content": "do it"}]
     agent.tools_schema = [{"type": "function", "function": {"name": "echo_tool"}}]
     agent.tool_policy = type("P", (), {"is_tool_allowed": lambda self, n: True})()
