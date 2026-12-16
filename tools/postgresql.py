@@ -125,7 +125,8 @@ def run(action: str, sql: str = "", database: str = "", schema: str = "public",
             
             cursor.execute(sql)
             if sql.strip().upper().startswith("SELECT"):
-                rows = cursor.fetchall()
+                # Never materialize the whole result: read at most `limit` rows.
+                rows = cursor.fetchmany(limit) if isinstance(limit, int) and limit > 0 else cursor.fetchall()
                 col_names = [desc[0] for desc in cursor.description] if cursor.description else []
                 
                 # Format result

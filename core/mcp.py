@@ -206,6 +206,12 @@ class StdioTransport(MCPTransport):
         if not os.path.isabs(command):
             command = shutil.which(command) or command
         process_env = dict(self.env or {})
+        # Minimal env for npx/node: ensure a usable PATH/HOME so a node installed
+        # via nvm is findable, without inheriting host credentials (audit #20).
+        if "PATH" not in process_env:
+            process_env["PATH"] = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+        if "HOME" not in process_env:
+            process_env["HOME"] = os.path.expanduser("~")
         self._process = await loop.run_in_executor(
             None,
             lambda: subprocess.Popen(
@@ -354,27 +360,44 @@ class HTTPTransport(MCPTransport):
         self._connected = True
 
     async def send(self, message: dict) -> None:
-        """POST a JSON-RPC message; for HTTP transport we also await the response inline."""
+        """POST a JSON-RPC message; for HTTP transport the response stays
+        registered until receive() consumes it."""
         if not self._connected or self._session is None:
             raise ConnectionError("HTTPTransport not connected")
         req_id = message.get("id")
+        payload = json.dumps(message)
         if req_id is None:
-            raise ValueError("Message must have an id for response correlation")
-        # Create a future for this request
+            # Notification (e.g. notifications/initialized): send it without a
+            # pending entry; no response/correlation id is required.
+            if hasattr(self._session, "post"):
+                with _pinned_dns(self._hostname, self._pinned_ips):
+                    try:
+                        import aiohttp
+                        if isinstance(self._session, aiohttp.ClientSession):
+                            async with self._session.post(
+                                self.url, data=payload, content_type="application/json",
+                                allow_redirects=False,
+                            ) as resp:
+                                await resp.text()
+                                return
+                    except ImportError:
+                        pass
+                import httpx
+                if isinstance(self._session, httpx.AsyncClient):
+                    await self._session.post(self.url, content=payload)
+                    return
+            raise RuntimeError("No HTTP client available")
+        # Request: correlate by id; do not consume the response here.
         fut: asyncio.Future[dict] = asyncio.get_event_loop().create_future()
         async with self._lock:
             self._pending[req_id] = fut
-        payload = json.dumps(message)
         if hasattr(self._session, "post"):
-            # aiohttp or httpx
             with _pinned_dns(self._hostname, self._pinned_ips):
                 try:
                     import aiohttp
                     if isinstance(self._session, aiohttp.ClientSession):
                         async with self._session.post(
-                            self.url,
-                            data=payload,
-                            content_type="application/json",
+                            self.url, data=payload, content_type="application/json",
                             allow_redirects=False,
                         ) as resp:
                             body = await resp.text()
@@ -382,29 +405,32 @@ class HTTPTransport(MCPTransport):
                             return
                 except ImportError:
                     pass
-                import httpx
-                if isinstance(self._session, httpx.AsyncClient):
-                    resp = await self._session.post(self.url, content=payload)
-                    body = resp.text
-                    await self._handle_response(req_id, body)
-                    return
+            import httpx
+            if isinstance(self._session, httpx.AsyncClient):
+                resp = await self._session.post(self.url, content=payload)
+                body = resp.text
+                await self._handle_response(req_id, body)
+                return
         async with self._lock:
             self._pending.pop(req_id, None)
         raise RuntimeError("No HTTP client available")
 
     async def _handle_response(self, req_id: int, body: str) -> None:
+        # Keep the future registered until receive() consumes it, so a caller
+        # that sends and then receives still gets the correlated response.
         async with self._lock:
-            fut = self._pending.pop(req_id, None)
+            fut = self._pending.get(req_id)
         if fut and not fut.done():
             fut.set_result(json.loads(body) if body.strip() else {})
 
     async def receive(self) -> Optional[dict]:
         """Wait for the next response matching a pending request."""
-        # Find and wait for the oldest pending request
+        # Find and wait for the oldest pending request, then consume it.
         async with self._lock:
             if not self._pending:
                 return None
             req_id, fut = next(iter(self._pending.items()))
+            self._pending.pop(req_id, None)
         try:
             return await asyncio.wait_for(fut, timeout=self.timeout)
         except asyncio.TimeoutError:
