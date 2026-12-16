@@ -1,6 +1,8 @@
 """Tests for the local skill/plugin/MCP marketplace."""
 
+import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -45,6 +47,55 @@ class MarketplaceTest(unittest.TestCase):
     def test_reject_unknown_item(self):
         with self.assertRaises(marketplace.MarketplaceError):
             marketplace.install_item("../bad")
+
+    def test_mcp_install_preserves_and_restores_personal_config(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        personal = {"command": "personal-server", "args": ["--personal"]}
+        marketplace.MCP_CONFIG.write_text(
+            json.dumps({"mcpServers": {"filesystem": personal}}), encoding="utf-8"
+        )
+
+        marketplace.install_item("filesystem")
+        installed = json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]["filesystem"]
+        self.assertNotEqual(installed, personal)
+
+        marketplace.uninstall_item("filesystem")
+        restored = json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]["filesystem"]
+        self.assertEqual(restored, personal)
+
+    def test_mcp_uninstall_refuses_to_delete_unmanaged_entry(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        personal = {"command": "personal-server"}
+        marketplace.MCP_CONFIG.write_text(
+            json.dumps({"mcpServers": {"git": personal}}), encoding="utf-8"
+        )
+        with self.assertRaises(marketplace.MarketplaceError):
+            marketplace.uninstall_item("git")
+        self.assertEqual(
+            json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]["git"], personal
+        )
+
+    def test_concurrent_mcp_installs_both_persist(self):
+        ids = ["filesystem", "git"]
+        barrier = threading.Barrier(len(ids))
+        errors: list[Exception] = []
+
+        def worker(item_id: str) -> None:
+            try:
+                barrier.wait(timeout=5)
+                marketplace.install_item(item_id)
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in ids]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        servers = json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]
+        self.assertEqual(set(servers), set(ids))
 
 
 if __name__ == "__main__":

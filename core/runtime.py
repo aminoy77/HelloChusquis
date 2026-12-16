@@ -78,6 +78,18 @@ class AgentRuntime:
         """Reload configuration non-interactively and invalidate old sessions."""
         with self._lock:
             stale_agents = [agent for agent in [self._agent, *self._session_agents.values()] if agent]
+            # Never dispose an agent that is mid-turn: that would drop its
+            # history/approvals while the request still holds the turn lock.
+            # Refuse the reload instead of cancelling active work.
+            busy = [
+                agent for agent in stale_agents
+                if getattr(getattr(agent, "_turn_lock", None), "locked", lambda: False)()
+            ]
+            if busy:
+                logger.warning(
+                    "Runtime reload refused: %d agent(s) have an active turn", len(busy)
+                )
+                return False
             self._session_agents.clear()
             self._agent = None
             try:

@@ -1252,6 +1252,7 @@ class Agent:
         os.makedirs(os.path.dirname(sessions_db), exist_ok=True)
         self.session_manager = SessionManager(sessions_db)
         self._persistent_session = session_key is not None
+        self._session_browser = None
         storage_session_id = self.memory_scope or None
         self._session_id = self.session_manager.create_session(
             agent_id="http" if storage_session_id else "main",
@@ -1398,8 +1399,32 @@ class Agent:
         self._audit_cancelled_approvals(cancelled_requests, "conversation_cleared")
         return {"cancelled_approvals": len(cancelled_requests)}
 
+    def _browser_for_tools(self):
+        """Return the browser instance this agent should use.
+
+        The CLI/default agent shares the singleton; persistent HTTP sessions
+        get an isolated browser so identities cannot read each other's cookies
+        or navigate each other's tabs (issue #13).
+        """
+        from tools.browser import PersistentBrowser, pb
+
+        if not getattr(self, "_persistent_session", False):
+            return pb
+        browser = getattr(self, "_session_browser", None)
+        if browser is None:
+            browser = PersistentBrowser()
+            self._session_browser = browser
+        return browser
+
     def dispose_session(self) -> None:
         """Release this agent while retaining the audit trail for HTTP sessions."""
+        browser = getattr(self, "_session_browser", None)
+        if browser is not None:
+            try:
+                browser.stop()
+            except Exception:
+                pass
+            self._session_browser = None
         self.history.clear()
         cancelled_requests = self.approval_manager.cancel_pending_requests()
         self._audit_cancelled_approvals(cancelled_requests, "session_disposed")
@@ -1740,7 +1765,12 @@ class Agent:
                 if not handler:
                     return ToolResult(success=False, output="", error=f"Unknown browser action: {action}")
 
-                result = handler()
+                from tools import browser as browser_module
+                browser_token = browser_module._ACTIVE_BROWSER.set(self._browser_for_tools())
+                try:
+                    result = handler()
+                finally:
+                    browser_module._ACTIVE_BROWSER.reset(browser_token)
                 if isinstance(result, dict):
                     output = str(result)
                     success = result.get("success", False)

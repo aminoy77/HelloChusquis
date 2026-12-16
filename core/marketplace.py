@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
 import shutil
+import threading
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:  # POSIX cross-process lock (Windows falls back to the thread lock).
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 ITEM_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 DEFAULT_HOME = Path.home() / ".hellochusquis"
@@ -16,6 +24,8 @@ SKILLS_DIR = DEFAULT_HOME / "skills"
 PLUGINS_DIR = DEFAULT_HOME / "plugins"
 MCP_CONFIG = DEFAULT_HOME / "mcp.json"
 CATALOG_FILE = Path(__file__).with_name("marketplace_catalog.json")
+
+_MCP_THREAD_LOCK = threading.RLock()
 
 
 class MarketplaceError(ValueError):
@@ -125,10 +135,46 @@ def is_installed(item: dict[str, Any]) -> bool:
     return False
 
 
+def _mcp_state_path() -> Path:
+    # Derived from MCP_CONFIG so tests that patch MCP_CONFIG stay isolated.
+    return MCP_CONFIG.with_name("mcp_marketplace.json")
+
+
+@contextlib.contextmanager
+def _mcp_write_lock() -> Iterator[None]:
+    """Serialize MCP config read-modify-write across threads and processes."""
+    with _MCP_THREAD_LOCK:
+        lock_path = MCP_CONFIG.with_name(".mcp.json.lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = open(lock_path, "a+")
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except json.JSONDecodeError as exc:
+        raise MarketplaceError(f"Invalid JSON in {path.name}: {exc}") from exc
+
+
+def _write_json(path: Path, data: Any) -> None:
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
 def _atomic_write(path: Path, content: str, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(path.parent, 0o700)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    # Unique per writer: concurrent installs must not share a temp path.
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         temporary.write_text(content, encoding="utf-8")
         os.chmod(temporary, mode)
@@ -167,19 +213,27 @@ def install_item(item_id: str) -> dict[str, Any]:
         config = item.get("config")
         if not isinstance(config, dict):
             raise MarketplaceError("MCP package has invalid configuration")
-        try:
-            existing = json.loads(MCP_CONFIG.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            existing = {}
-        except json.JSONDecodeError as exc:
-            raise MarketplaceError(f"MCP configuration is invalid: {exc}") from exc
-        if not isinstance(existing, dict):
-            raise MarketplaceError("MCP configuration root must be a JSON object")
-        servers = existing.setdefault("mcpServers", {})
-        if not isinstance(servers, dict):
-            raise MarketplaceError("MCP mcpServers entry must be a JSON object")
-        servers[item_id] = config
-        _atomic_write(MCP_CONFIG, json.dumps(existing, indent=2, ensure_ascii=False) + "\n")
+        with _mcp_write_lock():
+            existing = _read_json(MCP_CONFIG, {})
+            if not isinstance(existing, dict):
+                raise MarketplaceError("MCP configuration root must be a JSON object")
+            servers = existing.setdefault("mcpServers", {})
+            if not isinstance(servers, dict):
+                raise MarketplaceError("MCP mcpServers entry must be a JSON object")
+            state = _read_json(_mcp_state_path(), {})
+            if not isinstance(state, dict):
+                state = {}
+            if item_id not in state:
+                # Remember any pre-existing (personal) entry so a later
+                # uninstall restores it instead of deleting user config.
+                state[item_id] = {
+                    "owned": True,
+                    "existed": item_id in servers,
+                    "previous": servers.get(item_id),
+                }
+            servers[item_id] = config
+            _write_json(MCP_CONFIG, existing)
+            _write_json(_mcp_state_path(), state)
     else:
         raise MarketplaceError(f"Unsupported marketplace item kind: {kind}")
     return {"status": "installed", "item": item_id, "kind": kind}
@@ -198,15 +252,29 @@ def uninstall_item(item_id: str) -> dict[str, Any]:
         destination = PLUGINS_DIR / f"{item_id}.py"
         destination.unlink(missing_ok=True)
     elif kind == "mcp":
-        try:
-            existing = json.loads(MCP_CONFIG.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
-            existing = {}
-        if isinstance(existing, dict):
-            servers = existing.get("mcpServers")
-            if isinstance(servers, dict):
+        with _mcp_write_lock():
+            existing = _read_json(MCP_CONFIG, {})
+            if not isinstance(existing, dict):
+                raise MarketplaceError("MCP configuration root must be a JSON object")
+            servers = existing.setdefault("mcpServers", {})
+            if not isinstance(servers, dict):
+                raise MarketplaceError("MCP mcpServers entry must be a JSON object")
+            state = _read_json(_mcp_state_path(), {})
+            if not isinstance(state, dict):
+                state = {}
+            entry = state.get(item_id)
+            if not entry or not entry.get("owned"):
+                raise MarketplaceError(
+                    f"MCP server '{item_id}' is not managed by the marketplace; "
+                    "remove it manually to avoid deleting personal configuration"
+                )
+            if entry.get("existed") and entry.get("previous") is not None:
+                servers[item_id] = entry["previous"]
+            else:
                 servers.pop(item_id, None)
-                _atomic_write(MCP_CONFIG, json.dumps(existing, indent=2, ensure_ascii=False) + "\n")
+            _write_json(MCP_CONFIG, existing)
+            state.pop(item_id, None)
+            _write_json(_mcp_state_path(), state)
     else:
         raise MarketplaceError(f"Unsupported marketplace item kind: {kind}")
     return {"status": "uninstalled", "item": item_id, "kind": kind}

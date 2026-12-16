@@ -4,6 +4,7 @@ One implementation of the API-key storage, bearer authentication,
 principal helpers and the auth/security-header middleware — the two
 servers parameterize it instead of keeping divergent copies.
 """
+import ipaddress
 import os
 import secrets
 from pathlib import Path
@@ -15,6 +16,21 @@ from core.identity import Permission, Principal, authenticate_bearer, legacy_own
 from core.logger import get_logger
 
 logger = get_logger("http_auth")
+
+
+def _is_loopback_host(host: str | None) -> bool:
+    """True only for loopback IPs/localhost; anything else is not local."""
+    if not host:
+        return False
+    host = host.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "127.0.0.1" or (host.startswith("127.") and host.count(".") == 3)
 
 # --- Token auth config ---
 API_KEY_DIR = Path.home() / ".hellochusquis"
@@ -109,9 +125,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS":
             return await call_next(request)
 
-        # Explicit local-development override only — enforced by the caller
-        # (binding beyond loopback re-enables auth).
+        # Explicit local-development override. The CLI launcher re-enables auth
+        # when binding beyond loopback, but a directly imported ASGI app
+        # (e.g. `uvicorn web.server:app --host 0.0.0.0`) bypasses that launcher,
+        # so the middleware itself refuses non-loopback peers when auth is off.
         if not self.auth_enabled:
+            client_host = request.client.host if request.client else None
+            if not _is_loopback_host(client_host):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required when not bound to loopback"},
+                )
             return await call_next(request)
 
         if request.method == "GET" and path in self.public_get_paths:

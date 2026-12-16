@@ -4,6 +4,7 @@ Persistent browser with human-like mouse movements, auto-recovery, health checks
 """
 
 import asyncio
+import contextvars
 import logging
 import threading
 import queue
@@ -710,9 +711,19 @@ def browser_control_prompt(task: str) -> str:
 
 pb = PersistentBrowser()
 
+# Per-agent browser override. The agent dispatcher sets this around a
+# `browser` tool call so HTTP sessions never share the singleton's cookies/
+# tabs with another identity.
+_ACTIVE_BROWSER = contextvars.ContextVar("hellochusquis_active_browser", default=None)
+
 
 def _ensure_browser():
-    """Ensure browser is running (lazy start)."""
+    """Ensure browser is running (lazy start), honoring an agent-scoped override."""
+    browser = _ACTIVE_BROWSER.get()
+    if browser is not None:
+        if not browser._started:
+            browser.start()
+        return browser
     if not pb._started:
         pb.start()
     return pb
