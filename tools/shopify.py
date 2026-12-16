@@ -174,13 +174,16 @@ def _shopify_status(value: object) -> str:
 
 
 def _inventory_quantity(value: object) -> int:
-    try:
-        quantity = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("quantity must be an integer.") from exc
     if isinstance(value, bool):
         raise ValueError("quantity must be an integer.")
-    return quantity
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError("quantity must be an integer.")
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("quantity must be an integer.") from exc
 
 
 async def _request(

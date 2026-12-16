@@ -223,6 +223,10 @@ def install_item(item_id: str) -> dict[str, Any]:
             state = _read_json(_mcp_state_path(), {})
             if not isinstance(state, dict):
                 state = {}
+            if item_id in servers and not (state.get(item_id) and state[item_id].get("owned")):
+                # A personal/foreign entry exists: never overwrite it.
+                return {"status": "already_installed", "item": item_id,
+                        "kind": "mcp", "personal": True}
             if item_id not in state:
                 # Remember any pre-existing (personal) entry so a later
                 # uninstall restores it instead of deleting user config.

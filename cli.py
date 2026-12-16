@@ -23,14 +23,34 @@ def _open_browser(host: str, port: int) -> None:
         pass
 
 
+def _socket_for(host: str) -> socket.socket:
+    """A TCP socket for *host*, using IPv6 when the host is IPv6."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    return socket.socket(family, socket.SOCK_STREAM)
+
+
 def pick_free_port(host="127.0.0.1"):
-    """Ask the OS for a free ephemeral port."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    """Ask the OS for a free ephemeral port (IPv6-aware)."""
+    s = _socket_for(host)
     try:
         s.bind((host, 0))
         return s.getsockname()[1]
     finally:
         s.close()
+
+
+def _resolve_port(host: str, port: int) -> int:
+    """Return *port*, falling back to a free ephemeral port when a default
+    port (7272 web / 8080 api) is busy. IPv6-aware, matching the host family."""
+    if port in (7272, 8080):
+        probe = _socket_for(host)
+        try:
+            probe.bind((host, port))
+            probe.close()
+        except OSError:
+            port = pick_free_port(host)
+            print(f"Port {port} unavailable; using random port {port}")
+    return port
 
 
 def _first_run_hint() -> None:
@@ -373,15 +393,7 @@ def main():
         host = args.host or "127.0.0.1"
         port = args.port or 7272
 
-        if port == 7272:
-            # Default port: use 7272 if free, else pick a random free port.
-            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                probe.bind((host, 7272))
-                probe.close()
-            except OSError:
-                port = pick_free_port(host)
-                print(f"Port 7272 unavailable; using random port {port}")
+        port = _resolve_port(host, port)
 
         print(f"Starting HelloChusquis web interface on http://{host}:{port}")
         if host in ("0.0.0.0", "::"):
@@ -445,14 +457,7 @@ def main():
         _first_run_hint()
         host = args.host or "127.0.0.1"
         port = args.port or 8080
-        if port == 8080:
-            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                probe.bind((host, 8080))
-                probe.close()
-            except OSError:
-                port = pick_free_port(host)
-                print(f"Port 8080 unavailable; using random port {port}")
+        port = _resolve_port(host, port)
         print(f"Starting HelloChusquis API on http://{host}:{port}")
         if host in ("0.0.0.0", "::"):
             print("Send requests to http://127.0.0.1:%d from this machine." % port)
@@ -637,7 +642,7 @@ def main():
         if sub in ("", "open"):
             from web.server import start
             host = args.host or "127.0.0.1"
-            port = args.port or 7272
+            port = _resolve_port(host, args.port or 7272)
             print(f"Starting HelloChusquis marketplace on http://{host}:{port}")
             if not args.no_browser:
                 _open_browser(host, port)

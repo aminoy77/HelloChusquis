@@ -41,7 +41,7 @@ class WorkspaceManager:
             return False
         console.print(f"\n[yellow]⚠ HelloChusquis wants access to:[/yellow] {p}")
         try:
-            granted = Confirm.ask("Allow?", default=True)
+            granted = Confirm.ask("Allow?", default=False)
         except EOFError:
             return False
         if granted:

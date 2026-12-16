@@ -48,20 +48,31 @@ class MarketplaceTest(unittest.TestCase):
         with self.assertRaises(marketplace.MarketplaceError):
             marketplace.install_item("../bad")
 
-    def test_mcp_install_preserves_and_restores_personal_config(self):
+    def test_mcp_install_does_not_overwrite_personal_entry(self):
         self.home.mkdir(parents=True, exist_ok=True)
         personal = {"command": "personal-server", "args": ["--personal"]}
         marketplace.MCP_CONFIG.write_text(
             json.dumps({"mcpServers": {"filesystem": personal}}), encoding="utf-8"
         )
 
-        marketplace.install_item("filesystem")
-        installed = json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]["filesystem"]
-        self.assertNotEqual(installed, personal)
+        result = marketplace.install_item("filesystem")
+        self.assertTrue(result.get("personal"))
+        after = json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]["filesystem"]
+        self.assertEqual(after, personal)
 
+        with self.assertRaises(marketplace.MarketplaceError):
+            marketplace.uninstall_item("filesystem")
+        self.assertEqual(
+            json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]["filesystem"], personal
+        )
+
+    def test_mcp_install_and_uninstall_fresh(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        marketplace.install_item("filesystem")
+        item = marketplace.get_item("filesystem")
+        self.assertTrue(marketplace.is_installed(item))
         marketplace.uninstall_item("filesystem")
-        restored = json.loads(marketplace.MCP_CONFIG.read_text())["mcpServers"]["filesystem"]
-        self.assertEqual(restored, personal)
+        self.assertFalse(marketplace.is_installed(item))
 
     def test_mcp_uninstall_refuses_to_delete_unmanaged_entry(self):
         self.home.mkdir(parents=True, exist_ok=True)
