@@ -560,11 +560,17 @@ def pick_model(base_url: str, api_key: str, provider_name: str = "", known_model
 
 
 def _pick_model_auto(base_url: str, api_key: str, provider_name: str = "", known_models: list = None) -> str:
-    """Local providers: first live model, else first known. No prompts — localhost just works."""
+    """Local providers: first live model. Never silently fall back to the
+    catalog when a local server is down — return None so the caller asks the
+    user to install/enter a model instead of saving a broken config."""
+    is_local = any(h in base_url for h in ("localhost", "127.0.0.1", "0.0.0.0"))
     try:
         models = fetch_available_models(base_url, api_key, provider_name=provider_name)
     except Exception:
         models = []
+    if is_local and not models:
+        console.print("  [yellow]![/yellow] Local server not reachable; no model chosen. Install a model or configure one explicitly.")
+        return None
     model = (models or list(known_models or []) or ["local-model"])[0]
     console.print(f"  [dim]✓ Using model: {model} (change later with: hellochusquis config)[/dim]")
     return model
@@ -702,14 +708,16 @@ def run_setup():
                 provider_name=provider_info["name"],
                 known_models=provider_info.get("models", []),
             )
-
-        providers.append({
-            "name": f"{provider_info['name']}-{priority}",
-            "base_url": provider_info["base_url"],
-            "api_key": api_key,
-            "model": model,
-            "priority": priority,
-        })
+            if model is None:
+                console.print("  [yellow]![/yellow] Skipping this provider (no usable local model). Install a model or configure one explicitly.")
+                continue
+            providers.append({
+                "name": f"{provider_info['name']}-{priority}",
+                "base_url": provider_info["base_url"],
+                "api_key": api_key,
+                "model": model,
+                "priority": priority,
+            })
 
         console.print(f"  [#5eb97e]✓[/#5eb97e] Added: [bold]{provider_info['name']}[/bold] → [cyan]{model}[/cyan]")
         priority += 1

@@ -7,6 +7,7 @@ servers parameterize it instead of keeping divergent copies.
 import ipaddress
 import os
 import secrets
+import time
 from pathlib import Path
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -55,13 +56,26 @@ def load_or_generate_api_key() -> str:
         if existing:
             return existing
     key = secrets.token_urlsafe(32)
-    try:
-        # O_EXCL create: api/ and web/ may boot together; if the other
-        # process won the race, use ITS key so both agree.
-        with open(API_KEY_FILE, "x") as f:
-            f.write(key + "\n")
-    except FileExistsError:
-        return API_KEY_FILE.read_text().strip()
+    # Retry if the file exists but is empty (another process created it and
+    # hasn't finished writing yet) so we never return an empty key.
+    for _ in range(100):
+        try:
+            # O_EXCL create: api/ and web/ may boot together; if the other
+            # process won the race, use ITS key so both agree.
+            with open(API_KEY_FILE, "x") as f:
+                f.write(key + "\n")
+            break
+        except FileExistsError:
+            existing = API_KEY_FILE.read_text().strip()
+            if existing:
+                return existing
+            time.sleep(0.02)
+    else:
+        # Give up waiting: read whatever is there and fail loudly if empty.
+        existing = API_KEY_FILE.read_text().strip()
+        if not existing:
+            raise RuntimeError("api_key.txt exists but is empty and could not be written")
+        return existing
     os.chmod(API_KEY_FILE, 0o600)
     return key
 
