@@ -66,8 +66,20 @@ def device_flow(device_url: str, token_url: str, client_id: str, scope: str,
             tok.raise_for_status()
             payload = tok.json()
         except httpx.HTTPError:
-            # Transient server/network blip: keep polling until the deadline
-            # instead of aborting a login the user is mid-way through.
+            # Read the error body: an explicit denial/expiry is not a
+            # transient blip and must not be polled until the deadline.
+            try:
+                payload = tok.json()
+            except Exception:
+                payload = {}
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if error == "access_denied":
+                raise OAuthError("Authorization denied in the browser.")
+            if error == "expired_token":
+                raise OAuthError("Device code expired — try logging in again.")
+            if error:
+                raise OAuthError(f"OAuth error: {error}")
+            # Transient server/network blip: keep polling until the deadline.
             continue
         except (ValueError, KeyError) as e:
             raise OAuthError(f"Lost connection to the login server: {e}") from e

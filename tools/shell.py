@@ -780,11 +780,18 @@ class ProcessManager:
             if timeout and (time.time() - start) >= timeout:
                 with self._lock:
                     session = self._sessions.get(session_id)
-                    if session and not session.ended_at:
-                        session.ended_at = time.time()
-                        session.status = ProcessStatus.TIMEOUT
-                        session.exit_signal = "SIGTERM"
-                self.kill(session_id, reason="timeout")
+                    alive = bool(session and not session.ended_at)
+                if alive:
+                    # Kill first: marking ended_at before kill made kill()
+                    # return early and left the process running.
+                    self.kill(session_id, reason="timeout")
+                    with self._lock:
+                        finished = self._finished.get(session_id) or self._sessions.get(session_id)
+                        if finished is not None:
+                            finished.status = ProcessStatus.TIMEOUT
+                            finished.exit_signal = "SIGTERM"
+                            if not finished.ended_at:
+                                finished.ended_at = time.time()
                 break
             time.sleep(POLL_INTERVAL_MS / 1000.0)
         return self.get_session(session_id)

@@ -295,6 +295,7 @@ class ProviderPool:
 
         for provider in available:
             use_model = model if (not provider_name or provider.name == provider_name) else None
+            start = time.time()
             started = False
             gen = self._call_stream(provider, messages, tools, model=use_model,
                                     disable_thinking=disable_thinking)
@@ -302,9 +303,21 @@ class ProviderPool:
                 for event in gen:
                     started = True
                     yield event
+                # Successful stream: record the call and clear failures, like chat().
+                elapsed = time.time() - start
+                provider.avg_response_time = (
+                    (provider.avg_response_time * provider.total_calls + elapsed)
+                    / (provider.total_calls + 1)
+                )
+                provider.total_calls += 1
+                provider.failed_calls = 0
                 return
             except Exception as e:
                 if isinstance(e, OAuthError):
+                    provider.failed_calls += 1
+                    if provider.failed_calls >= 2:
+                        provider.exhausted = True
+                        provider.exhausted_at = time.time()
                     yield {"type": "error", "message": str(e)}
                     return
                 if started:
@@ -315,6 +328,9 @@ class ProviderPool:
                     self._handle_http_error(provider, e)
                 else:
                     provider.failed_calls += 1
+                    if provider.failed_calls >= 2:
+                        provider.exhausted = True
+                        provider.exhausted_at = time.time()
                 logger.debug("stream error on %s: %s", provider.name, e)
                 continue
         yield {"type": "error", "message": "All providers failed."}

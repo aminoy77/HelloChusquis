@@ -349,9 +349,13 @@ def run_one(pool, tools_schema: list, dispatch_fn: Callable,
                              "duration_s": res.duration_s})
             return res
 
-    allowed = set(subdef.tools) if subdef.tools is not None else None
-    filtered = [s for s in (tools_schema or [])
-                if s.get("function", {}).get("name") in (allowed or set())] or None
+    if subdef.tools is None:
+        # No explicit tool list: the subagent inherits all parent tools.
+        filtered = list(tools_schema or []) or None
+    else:
+        allowed = set(subdef.tools)
+        filtered = [s for s in (tools_schema or [])
+                    if s.get("function", {}).get("name") in allowed] or None
 
     system = (f"You are '{subdef.name}': {subdef.description}\n{subdef.instructions}\n"
               f"Budget: max {steps} tool rounds. Work alone, return only the distilled "

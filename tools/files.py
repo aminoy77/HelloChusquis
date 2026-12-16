@@ -26,7 +26,11 @@ class FilesTool(BaseTool):
         )
 
     def run(self, action: str, path: str, content: str = "") -> ToolResult:
-        p = Path(path).expanduser().resolve()
+        raw = Path(path).expanduser()
+        # Resolve only for the containment check. delete/move must operate on
+        # the original path so removing/moving a symlink doesn't touch its
+        # target (the resolved path would hit the target instead).
+        p = raw.resolve()
 
         if not self._is_allowed(p):
             return self._deny(path)
@@ -50,22 +54,22 @@ class FilesTool(BaseTool):
                 return ToolResult(success=True, output=f"File created: {p} ({size} bytes)")
 
             elif action == "delete":
-                if not p.exists():
-                    return ToolResult(success=False, output="", error=f"File not found: {p}")
-                p.unlink()
-                return ToolResult(success=True, output=f"Deleted: {p}")
+                if not (raw.exists() or raw.is_symlink()):
+                    return ToolResult(success=False, output="", error=f"File not found: {raw}")
+                raw.unlink()
+                return ToolResult(success=True, output=f"Deleted: {raw}")
 
             elif action == "move":
-                if not p.exists():
-                    return ToolResult(success=False, output="", error=f"File not found: {p}")
+                if not (raw.exists() or raw.is_symlink()):
+                    return ToolResult(success=False, output="", error=f"File not found: {raw}")
                 dest = Path(content).expanduser().resolve() if content else None
                 if dest is None or not str(content).strip():
                     return ToolResult(success=False, output="", error="Move destination required (pass as content)")
                 if not self._is_allowed(dest):
                     return self._deny(content)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                p.rename(dest)
-                return ToolResult(success=True, output=f"Moved: {p} -> {dest}")
+                raw.rename(dest)
+                return ToolResult(success=True, output=f"Moved: {raw} -> {dest}")
 
             elif action == "append":
                 if not p.exists():
