@@ -12,6 +12,7 @@ import html
 import ipaddress
 import re
 import socket
+import threading
 import time
 import contextlib
 from dataclasses import dataclass
@@ -149,6 +150,8 @@ def validate_url_safety(url: str, allow_private: bool = False) -> str:
     return url
 
 
+_PINNED_DNS_LOCK = threading.RLock()
+
 @contextlib.contextmanager
 def _pinned_dns(hostname: str, allowed_ips: list[str]):
     """Pin *hostname* to IPs that already passed SSRF validation.
@@ -156,21 +159,26 @@ def _pinned_dns(hostname: str, allowed_ips: list[str]):
     Closes the DNS-rebinding gap between validate_url_safety's resolution
     and the connection's own resolution: during the request, getaddrinfo
     may only return the validated addresses for this host.
+
+    A module lock serializes the global swap so two concurrent fetches can
+    never interleave restore/rebind (audit #20: no request observes a
+    resolver left in another request's state).
     """
-    original = socket.getaddrinfo
-    allowed = set(allowed_ips)
+    with _PINNED_DNS_LOCK:
+        original = socket.getaddrinfo
+        allowed = set(allowed_ips)
 
-    def pinned(host, *args, **kwargs):
-        infos = original(host, *args, **kwargs)
-        if host == hostname:
-            infos = [i for i in infos if i[4][0] in allowed]
-        return infos
+        def pinned(host, *args, **kwargs):
+            infos = original(host, *args, **kwargs)
+            if host == hostname:
+                infos = [i for i in infos if i[4][0] in allowed]
+            return infos
 
-    socket.getaddrinfo = pinned
-    try:
-        yield
-    finally:
-        socket.getaddrinfo = original
+        socket.getaddrinfo = pinned
+        try:
+            yield
+        finally:
+            socket.getaddrinfo = original
 
 
 def _validated_ips_for(url: str, allow_private: bool) -> list[str]:

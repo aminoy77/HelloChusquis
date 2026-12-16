@@ -1400,7 +1400,12 @@ def load_knowledge(
                 store.conn.commit()
                 continue
             bullets = _kb_bullets(path.read_text(encoding="utf-8"))
-            store.conn.execute("DELETE FROM memory_entries WHERE category='kb' AND key=?", (rel,))
+            # Scope the delete: ingesting one source (repo shared vs local
+            # override) must not remove the other source's entries (audit #20).
+            store.conn.execute(
+                "DELETE FROM memory_entries WHERE category='kb' AND key=? AND scope=?",
+                (rel, entry_scope),
+            )
             parts = rel.split("/")
             tags = ["kb", parts[0]]
             if len(parts) > 2:
