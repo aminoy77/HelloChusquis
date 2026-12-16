@@ -56,7 +56,7 @@ include = ["core*", "tools*", "ui*", "web*", "api*", "workspace*", "MDknowledge"
 exclude = ["tests*", "docs*"]
 
 [tool.setuptools.package-data]
-"web" = ["*.html", "*.png"]
+"web" = ["*.html", "*.png", "assets/*.png"]
 "core" = ["marketplace_catalog.json"]
 "MDknowledge" = ["**/*.md"]
 [tool.ruff]

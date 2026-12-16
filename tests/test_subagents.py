@@ -20,7 +20,7 @@ class FakePool:
         self._lock = threading.Lock()
         self.last_kwargs = {}
 
-    def chat_with_retry(self, messages, tools=None, max_retries=3, provider_name=None, model=None):
+    def chat_with_retry(self, messages, tools=None, max_retries=3, provider_name=None, model=None, **kw):
         with self._lock:
             self._active += 1
             self.peak = max(self.peak, self._active)

@@ -233,10 +233,9 @@ class ProviderPool:
         available = [p for p in self.providers if not p.exhausted]
 
         if tools:
-            # Example rule: providers whose base_url contains "groq.com" do not
-            # support tool usage.
-            capable = [p for p in available if "groq.com" not in p.base_url.lower()]
-            return capable or available
+            # No fallback to tool-incompatible providers (e.g., Groq): if no
+            # capable provider remains, the caller surfaces a clear error.
+            return [p for p in available if "groq.com" not in p.base_url.lower()]
         return available
 
     # ---------------------------------------------------------------------
@@ -250,6 +249,7 @@ class ProviderPool:
         provider_name: Optional[str] = None,
         model: Optional[str] = None,
         disable_thinking: bool = False,
+        deadline: Optional[float] = None,
     ) -> dict:
         """Attempt to chat, retrying up to *max_retries* times on failure.
 
@@ -261,9 +261,12 @@ class ProviderPool:
         """
         last_error: Optional[Exception] = None
         for attempt in range(max_retries):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            attempt_timeout = None if deadline is None else max(0.1, deadline - time.monotonic())
             try:
                 return self.chat(messages, tools, provider_name=provider_name, model=model,
-                                 disable_thinking=disable_thinking)
+                                 disable_thinking=disable_thinking, timeout=attempt_timeout)
             except RuntimeError as exc:
                 last_error = exc
                 if attempt < max_retries - 1:
@@ -286,6 +289,10 @@ class ProviderPool:
         """
         available = self._available(None if provider_name else tools)
         if not available:
+            if tools and any(not p.exhausted for p in self.providers):
+                yield {"type": "error", "message": "No tool-capable provider available "
+                        "(e.g., Groq). Configure a provider that supports tools."}
+                return
             yield {"type": "error", "message": "All providers exhausted. Try again later."}
             return
         if provider_name:
@@ -337,7 +344,7 @@ class ProviderPool:
 
     def _call_stream(self, provider: Provider, messages: List[dict],
                      tools: Optional[List[dict]], model: Optional[str] = None,
-                     disable_thinking: bool = False):
+                     disable_thinking: bool = False, timeout: Optional[float] = None):
         """Yield SSE deltas from *provider*; raises before first chunk on error."""
         payload: Dict[str, Any] = {
             "model": model or provider.model,
@@ -354,11 +361,11 @@ class ProviderPool:
 
         base = (provider.base_url or "").lower()
         is_local = is_local_base(base)
-        timeout = httpx.Timeout(connect=5.0,
-                                read=120.0 if is_local else float(self.timeout),
+        httpx_timeout = httpx.Timeout(connect=5.0,
+                                read=120.0 if is_local else float(timeout or self.timeout),
                                 write=10.0, pool=5.0)
         tool_calls: Dict[int, dict] = {}
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=httpx_timeout) as client:
             self._refresh_oauth_if_needed(provider)
             headers = {"Content-Type": "application/json"}
             if (provider.api_key or "").strip():
@@ -412,7 +419,7 @@ class ProviderPool:
 
     def chat(self, messages: List[dict], tools: Optional[List[dict]] = None,
              provider_name: Optional[str] = None, model: Optional[str] = None,
-             disable_thinking: bool = False) -> dict:
+             disable_thinking: bool = False, timeout: Optional[float] = None) -> dict:
         """Send *messages* to the first available provider and return the response.
 
         When *provider_name* is supplied the pool only considers that provider;
@@ -426,6 +433,9 @@ class ProviderPool:
         """
         available = self._available(None if provider_name else tools)
         if not available:
+            if tools and any(not p.exhausted for p in self.providers):
+                raise RuntimeError("No tool-capable provider available "
+                                   "(e.g., Groq). Configure a provider that supports tools.")
             raise RuntimeError("All providers exhausted. Try again later.")
 
         if provider_name:
@@ -444,7 +454,7 @@ class ProviderPool:
                 # use their own configured model (a groq model name 404s on Ollama).
                 use_model = model if (not provider_name or provider.name == provider_name) else None
                 result = self._call(provider, messages, tools, model=use_model,
-                                    disable_thinking=disable_thinking)
+                                    disable_thinking=disable_thinking, timeout=timeout)
                 # Update timing statistics
                 elapsed = time.time() - start
                 provider.avg_response_time = (
@@ -515,13 +525,13 @@ class ProviderPool:
             error_msg,
         )
 
-    def _call(
-        self,
+    def _call(self,
         provider: Provider,
         messages: List[dict],
         tools: Optional[List[dict]],
         model: Optional[str] = None,
         disable_thinking: bool = False,
+        timeout: Optional[float] = None,
     ) -> dict:
         """Perform the HTTP request against *provider*.
 
@@ -543,10 +553,10 @@ class ProviderPool:
         # schemas), so they get a generous read budget instead of failing.
         base = (provider.base_url or "").lower()
         is_local = is_local_base(base)
-        timeout = httpx.Timeout(connect=5.0,
-                                read=120.0 if is_local else float(self.timeout),
-                                write=10.0, pool=5.0)
-        with httpx.Client(timeout=timeout) as client:
+        httpx_timeout = httpx.Timeout(connect=5.0,
+                            read=120.0 if is_local else float(timeout or self.timeout),
+                            write=10.0, pool=5.0)
+        with httpx.Client(timeout=httpx_timeout) as client:
             self._refresh_oauth_if_needed(provider)
             # Keyless local servers (Ollama, LM Studio, llama.cpp) need no
             # auth header at all; an empty "Bearer " value makes httpx fail.

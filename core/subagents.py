@@ -389,7 +389,7 @@ def run_one(pool, tools_schema: list, dispatch_fn: Callable,
                 res.output = (res.output or "Stopped: time budget exceeded.") + " [timeout]"
                 break
             resp = pool.chat_with_retry(messages, tools=filtered,
-                                        provider_name=provider, model=model)
+                                        provider_name=provider, model=model, deadline=deadline)
             choices = (resp or {}).get("choices", [])
             if not choices:
                 res.ok = False
@@ -445,10 +445,12 @@ def run_one(pool, tools_schema: list, dispatch_fn: Callable,
         res.ok = False
         res.output = f"ERROR: {type(exc).__name__}: {exc}"
     finally:
+        # Capture the diff BEFORE cleanup: git_worktree deletes the worktree on exit.
+        wt_summary = _worktree_summary(wt) if wt is not None else None
         _ctx.__exit__(None, None, None)
     res.transcript_chars = _transcript_len(messages)
-    if wt is not None:
-        notes.append(_worktree_summary(wt))
+    if wt_summary:
+        notes.append(wt_summary)
     if notes:
         res.output = (res.output + "\n\n" + "\n".join(notes)).strip()
     res.duration_s = time.perf_counter() - t0

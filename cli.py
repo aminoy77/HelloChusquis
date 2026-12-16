@@ -316,6 +316,10 @@ def main():
         return 0 if ok else 1
 
     if args.command == "setup":
+        if args.quick:
+            from core.setup import run_quick_setup
+            run_quick_setup()
+            return
         if args.full:
             from core.setup import run_setup
             run_setup()
