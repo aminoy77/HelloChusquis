@@ -101,12 +101,15 @@ class _BusyAgent(_FakeAgent):
 
 class TestAgentRuntime(unittest.TestCase):
     def test_failed_initialization_keeps_runtime_inspectable(self):
-        runtime = AgentRuntime(
-            config_loader=lambda interactive: (_ for _ in ()).throw(
-                FileNotFoundError("missing config")
-            ),
-            agent_factory=_FakeAgent,
-        )
+        # The failed init logs a WARNING on core.runtime; capture it so the
+        # suite output stays clean without losing the assertion coverage.
+        with self.assertLogs("core.runtime", level="WARNING"):
+            runtime = AgentRuntime(
+                config_loader=lambda interactive: (_ for _ in ()).throw(
+                    FileNotFoundError("missing config")
+                ),
+                agent_factory=_FakeAgent,
+            )
 
         self.assertFalse(runtime.is_ready)
         self.assertEqual(runtime.provider_status(), [])

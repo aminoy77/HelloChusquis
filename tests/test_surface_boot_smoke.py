@@ -57,7 +57,13 @@ class SurfaceBootTest(unittest.TestCase):
             p.wait(timeout=15)
         except Exception:
             p.kill()
-        out = p.stdout.read() if p.stdout else ""
+        # Drain and explicitly close the stdout pipe; leaving it to the GC
+        # raises ResourceWarning: unclosed file (TextIOWrapper/FileIO).
+        try:
+            out = p.stdout.read() if p.stdout else ""
+        finally:
+            if p.stdout:
+                p.stdout.close()
         shutil.rmtree(home, ignore_errors=True)
         return out
 

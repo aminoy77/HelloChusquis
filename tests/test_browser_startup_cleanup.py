@@ -18,7 +18,7 @@ class TestBrowserStartupCleanup(unittest.TestCase):
 
         with patch("playwright.async_api.async_playwright", return_value=manager), patch.object(
             agent, "close", new=AsyncMock()
-        ) as close:
+        ) as close, self.assertLogs("browser_agent", level="ERROR"):
             started = asyncio.run(agent.start())
 
         self.assertFalse(started)
@@ -37,7 +37,7 @@ class TestBrowserStartupCleanup(unittest.TestCase):
 
         with patch("playwright.async_api.async_playwright", return_value=manager), patch.object(
             agent, "close", new=AsyncMock()
-        ):
+        ), self.assertLogs("browser_agent", level="ERROR"):
             started = asyncio.run(agent.start())
 
         self.assertFalse(started)
