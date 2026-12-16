@@ -1316,20 +1316,27 @@ _KB_WALK: Dict[str, tuple] = {}
 
 
 def _walk_kb_dir(root: Path) -> List[Tuple[str, Path]]:
-    """List (rel, path) under root, cached until the directory changes."""
+    """List (rel, path) under root, cached until any traversed directory changes.
+
+    The cache key includes the mtimes of every directory (not just the root),
+    so adding a file under an existing subdir invalidates the cached listing.
+    """
     try:
-        mtime = root.stat().st_mtime_ns
+        dir_mtimes = []
+        for dirpath, _dirnames, _filenames in os.walk(root):
+            dir_mtimes.append(os.stat(dirpath).st_mtime_ns)
+        mtimes = tuple(sorted(dir_mtimes))
     except OSError:
         return []
     cached = _KB_WALK.get(str(root))
-    if cached and cached[0] == mtime:
+    if cached and cached[0] == mtimes:
         return cached[1]
     found: List[Tuple[str, Path]] = []
     for path in sorted(root.rglob("*.md")):
         if path.name in _KB_SKIP_FILES or path.name.startswith("_"):
             continue
         found.append((path.relative_to(root).as_posix(), path))
-    _KB_WALK[str(root)] = (mtime, found)
+    _KB_WALK[str(root)] = (mtimes, found)
     return found
 
 

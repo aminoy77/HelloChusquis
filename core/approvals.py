@@ -127,6 +127,9 @@ def approval_reason(tool_name: str, tool_args: dict[str, Any]) -> Optional[str]:
         return "La ejecución SQL de Supabase puede modificar o destruir datos externos."
     if normalized == "postgresql" and action == "query" and _SQL_MUTATING_KEYWORDS.search(str(tool_args.get("sql", ""))):
         return "La consulta SQL contiene una operación que puede modificar datos de PostgreSQL."
+    ld_flag_actions = {"toggle_flag", "update_flag", "create_flag", "delete_flag"}
+    if (normalized == "launchdarkly" or normalized.startswith("launchdarkly_")) and action in ld_flag_actions:
+        return f"La acción LaunchDarkly '{action}' modifica una bandera."
     if action.startswith(_MUTATING_PREFIXES):
         return f"External action '{action}' may modify resources or send data."
     return None

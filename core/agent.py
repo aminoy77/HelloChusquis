@@ -450,10 +450,13 @@ def _build_tools_schema(plugins: list) -> list:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["find", "insert", "update", "delete"]},
+                        "action": {"type": "string", "enum": ["list_databases", "list_collections", "insert_one", "find_documents", "delete_one"]},
+                        "mongo_uri": {"type": "string"},
                         "database": {"type": "string"},
                         "collection": {"type": "string"},
-                        "filter": {"type": "string"}
+                        "document": {"type": "object"},
+                        "filter": {"type": "object"},
+                        "limit": {"type": "integer"}
                     },
                     "required": ["action"]
                 }
@@ -547,9 +550,14 @@ def _build_tools_schema(plugins: list) -> list:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["select", "insert", "update", "delete", "list_tables"]},
+                        "action": {"type": "string", "enum": ["create_project", "get_project", "query_table", "insert_row", "run_sql"]},
+                        "api_key": {"type": "string"},
+                        "name": {"type": "string"},
+                        "slug": {"type": "string"},
+                        "ref": {"type": "string"},
                         "table": {"type": "string"},
-                        "data": {"type": "object"}
+                        "data": {"type": "object"},
+                        "sql": {"type": "string"}
                     },
                     "required": ["action"]
                 }
@@ -1132,6 +1140,22 @@ def with_fenced_tools(message: dict) -> dict:
                 "function": {"name": fname, "arguments": json.dumps(fargs)},
             }])
     return message
+
+
+def _parse_tool_args(raw: str, tool_name: str = "") -> dict:
+    """Parse tool-call arguments, returning {} for anything that isn't a JSON object.
+
+    A malformed argument type (list/null/scalar) must not abort the turn; the
+    call then runs with empty args and the tool reports the real error.
+    """
+    try:
+        args = json.loads(raw or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(args, dict):
+        logger.warning("Tool %s returned non-object arguments; ignoring them", tool_name)
+        return {}
+    return args
 
 
 class Agent:
@@ -2158,10 +2182,7 @@ class Agent:
             for tc in message.get("tool_calls", []):
                 func = tc.get("function", {})
                 tool_name = func.get("name", "unknown")
-                try:
-                    tool_args = json.loads(func.get("arguments", "{}"))
-                except json.JSONDecodeError:
-                    tool_args = {}
+                tool_args = _parse_tool_args(func.get("arguments", "{}"), tool_name)
 
                 safe_tool_args = redact_sensitive_data(tool_args)
                 if tool_name not in self._known_tool_names():
