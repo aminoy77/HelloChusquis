@@ -120,21 +120,27 @@ class TelegramBridge:
         results = updates.get("result", []) if isinstance(updates, dict) else updates
         for update in results or []:
             try:
-                self.offset = max(self.offset, int(update.get("update_id", -1)) + 1)
-                self._save_offset()
+                update_id = int(update.get("update_id", -1))
             except (TypeError, ValueError):
                 continue
             msg = update.get("message") or {}
             text = msg.get("text", "")
             chat_id = (msg.get("chat") or {}).get("id")
             if not isinstance(text, str) or not text.strip() or chat_id is None:
+                # Nothing to process; safe to acknowledge.
+                self.offset = max(self.offset, update_id + 1)
+                self._save_offset()
                 continue
             try:
                 chat_id = int(chat_id)
             except (TypeError, ValueError):
+                self.offset = max(self.offset, update_id + 1)
+                self._save_offset()
                 continue
             if chat_id not in self.allow:
                 logger.warning("Ignoring Telegram message from unauthorized chat %s", chat_id)
+                self.offset = max(self.offset, update_id + 1)
+                self._save_offset()
                 continue
             try:
                 reply = self.handle_text(chat_id, text.strip()) or ""
@@ -143,11 +149,19 @@ class TelegramBridge:
                 reply = "The request could not be completed. Check server logs."
             if not reply.strip():
                 reply = "(empty response)"
-            for chunk in split_message(reply):
-                try:
+            try:
+                for chunk in split_message(reply):
                     self._api("sendMessage", {"chat_id": chat_id, "text": chunk})
-                except Exception:
-                    logger.exception("Telegram send failed for chat %s", chat_id)
+            except Exception:
+                # Do not advance: the update must be retried so it isn't lost.
+                logger.exception(
+                    "Telegram send failed for chat %s; keeping update %s for retry",
+                    chat_id, update_id,
+                )
+                break
+            # Advance only after the update was fully processed and delivered.
+            self.offset = max(self.offset, update_id + 1)
+            self._save_offset()
 
     def run_forever(self, stop: threading.Event | None = None) -> None:
         waiter = stop if stop is not None else threading.Event()
