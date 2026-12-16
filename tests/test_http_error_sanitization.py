@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from api import main as api_main
 from core.rate_limiter import RateLimiter
-from core.runtime import AgentNotReadyError
+from core.runtime import NOT_READY_DETAIL, AgentNotReadyError
 from web import server as web_server
 
 _SECRET_DETAIL = "internal-path:/private/config.yaml"
@@ -63,7 +63,9 @@ class TestHttpErrorSanitization(unittest.TestCase):
                 response = TestClient(module.app).get("/approvals", headers=self._headers(module))
 
             self.assertEqual(response.status_code, 503)
-            self.assertEqual(response.json()["detail"], "Agent runtime is not ready. Complete setup and retry.")
+            self.assertEqual(response.json()["detail"], NOT_READY_DETAIL)
+            # First-run guidance must name the fix, not just say "not ready".
+            self.assertIn("hellochusquis setup", response.json()["detail"])
             self.assertNotIn(_SECRET_DETAIL, response.text)
 
     def test_readiness_failure_is_sanitized_on_both_http_surfaces(self):

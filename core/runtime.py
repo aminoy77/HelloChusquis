@@ -36,6 +36,14 @@ class SessionBusyError(RuntimeError):
 # Backward-compatible name used by older handlers and tests.
 AgentBusyError = AgentCapacityError
 
+# Static, actionable first-run guidance for HTTP surfaces. Never interpolate
+# internal exception details into it (see tests/test_http_error_sanitization.py).
+NOT_READY_DETAIL = (
+    "Agent runtime is not ready: no provider configuration found. "
+    "Run 'hellochusquis setup' on the server (or 'hellochusquis --quick'), "
+    "then retry."
+)
+
 
 class AgentRuntime:
     """Own configured agents with bounded, request-session isolation.
