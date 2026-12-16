@@ -331,9 +331,10 @@ def _build_tools_schema(plugins: list) -> list:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["list_containers", "list_images", "list_volumes", "start_container", "stop_container", "remove_container", "container_logs", "docker_info"]},
-                        "container": {"type": "string"},
-                        "all": {"type": "boolean"},
+                        "action": {"type": "string", "enum": ["list_containers", "create_container", "start_container", "stop_container", "remove_container"]},
+                        "image": {"type": "string"},
+                        "name": {"type": "string"},
+                        "container_id": {"type": "string"},
                         "tail": {"type": "number"}
                     },
                     "required": ["action"]

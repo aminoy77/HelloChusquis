@@ -21,9 +21,9 @@ def run(action: str, **kwargs) -> str:
 async def _run_async(action: str, api_key: str, kwargs: dict) -> str:
     """Async dispatcher for Vercel operations."""
     if action == "deploy":
-        return str(await deploy(api_key, kwargs.get("project", ""), kwargs.get("branch", "main")))[2000]
+        return str(await deploy(api_key, kwargs.get("project", ""), kwargs.get("branch", "main")))[:2000]
     elif action == "get_deployments":
-        return str(await get_deployments(kwargs.get("project", ""), api_key, kwargs.get("limit", 10)))[2000]
+        return str(await get_deployments(kwargs.get("project", ""), api_key, kwargs.get("limit", 10)))[:2000]
     elif action == "get_deployment":
         return str(await get_deployment(kwargs.get("id", ""), api_key))[:2000]
     elif action == "cancel_deployment":

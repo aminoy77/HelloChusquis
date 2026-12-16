@@ -32,9 +32,9 @@ def run(action: str, **kwargs) -> str:
 async def _run_async(action: str, api_key: str, kwargs: dict) -> str:
     """Async dispatcher for PagerDuty operations."""
     if action == "create_incident":
-        return str(await create_incident(api_key, kwargs.get("title", ""), kwargs.get("urgency", "high"), kwargs.get("service")))[2000]
+        return str(await create_incident(api_key, kwargs.get("title", ""), kwargs.get("urgency", "high"), kwargs.get("service")))[:2000]
     elif action == "list_incidents":
-        return str(await list_incidents(api_key, kwargs.get("status", "triggered")))[2000]
+        return str(await list_incidents(api_key, kwargs.get("status", "triggered")))[:2000]
     elif action == "get_incident":
         return str(await get_incident(api_key, kwargs.get("incident_id", "")))[:2000]
     elif action == "resolve_incident":

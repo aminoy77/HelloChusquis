@@ -23,9 +23,9 @@ def run(action: str, **kwargs) -> str:
 async def _run_async(action: str, api_key: str, kwargs: dict) -> str:
     """Async dispatcher for DataDog operations."""
     if action == "send_metric":
-        return str(await send_metric(api_key, kwargs.get("metric", ""), kwargs.get("value", 0), kwargs.get("tags")))[2000]
+        return str(await send_metric(api_key, kwargs.get("metric", ""), kwargs.get("value", 0), kwargs.get("tags")))[:2000]
     elif action == "get_metrics":
-        return str(await get_metrics(api_key, kwargs.get("query", ""), kwargs.get("from_")))[2000]
+        return str(await get_metrics(api_key, kwargs.get("query", ""), kwargs.get("from_")))[:2000]
     elif action == "create_dashboard":
         return str(await create_dashboard(api_key, kwargs.get("title", ""), kwargs.get("widgets", [])))[:2000]
     elif action == "get_incidents":

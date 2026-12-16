@@ -40,7 +40,11 @@ from typing import (
 )
 
 from tools.base import BaseTool, ToolResult
-from core.security_evaluator import evaluate_command_safety, scan_destructive_tokens
+from core.security_evaluator import (
+    evaluate_command_safety,
+    scan_destructive_tokens,
+    variable_command_expansion,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -353,6 +357,13 @@ class SafeBinPolicy:
         Medium-risk patterns  → ASK (but ASK becomes DENY if no TTY).
         """
         # Phase 1: catastrophic → hard DENY
+        var_reason = variable_command_expansion(command)
+        if var_reason:
+            return ExecReviewResult(
+                decision=ExecDecision.DENY,
+                risk=ExecRisk.HIGH,
+                rationale=f"Variable command expansion (indirection can hide destructive commands): {var_reason}",
+            )
         cat_reason = self._is_catastrophic(command)
         if cat_reason:
             return ExecReviewResult(

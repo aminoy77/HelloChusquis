@@ -203,19 +203,32 @@ class IdentityStore:
         """Revoke a principal's token; authentication fails from then on."""
         clean_name = _validate_name(name)
         with self._lock:
-            existing = self.get_by_name(clean_name)
-            if existing is None:
-                raise IdentityError(f"no principal named '{clean_name}'")
-            if not existing.is_active:
-                return existing
-            if existing.role is Role.OWNER and self._active_owner_count() <= 1:
-                raise IdentityError("cannot revoke the last active owner")
-            revoked_at = _now()
-            self._conn.execute(
-                "UPDATE principals SET revoked_at = ? WHERE name = ?", (revoked_at, clean_name)
-            )
-            self._conn.commit()
-            return replace(existing, revoked_at=revoked_at)
+            # BEGIN IMMEDIATE serializes writers across connections so the
+            # owner count + check + revoke are atomic (no double-revoke to 0).
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self.get_by_name(clean_name)
+                if existing is None:
+                    self._conn.rollback()
+                    raise IdentityError(f"no principal named '{clean_name}'")
+                if not existing.is_active:
+                    self._conn.rollback()
+                    return existing
+                if existing.role is Role.OWNER and self._active_owner_count() <= 1:
+                    self._conn.rollback()
+                    raise IdentityError("cannot revoke the last active owner")
+                revoked_at = _now()
+                self._conn.execute(
+                    "UPDATE principals SET revoked_at = ? WHERE name = ?", (revoked_at, clean_name)
+                )
+                self._conn.commit()
+                return replace(existing, revoked_at=revoked_at)
+            except IdentityError:
+                self._conn.rollback()
+                raise
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def _active_owner_count(self) -> int:
         row = self._conn.execute(

@@ -25,6 +25,7 @@ class ApprovalStatus(str, Enum):
     CANCELLED = "cancelled"
     EXECUTING = "executing"
     EXECUTED = "executed"
+    FAILED = "failed"
     EXPIRED = "expired"
 
 
@@ -235,7 +236,7 @@ class ApprovalManager:
                 raise KeyError("Approval request not found")
             if request.status is not ApprovalStatus.EXECUTING:
                 raise ValueError(f"Approval request is not executing (status: {request.status.value})")
-            request.status = ApprovalStatus.EXECUTED
+            request.status = ApprovalStatus.EXECUTED if success else ApprovalStatus.FAILED
             request.result_summary = summary[:1000]
             return request
 

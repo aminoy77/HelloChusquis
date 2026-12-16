@@ -181,6 +181,28 @@ HIGH_RISK_COMMANDS = {
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def variable_command_expansion(command: str) -> Optional[str]:
+    """Return a reason if the command word is a variable/substitution expansion
+    (e.g. ``"$cmd"``), which can hide a destructive command behind indirection."""
+    for segment in re.split(r"[;|&\n]+", command):
+        tokens = segment.strip().split()
+        i = 0
+        while i < len(tokens):
+            t = tokens[i]
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+                i += 1
+                continue
+            if t == "export" and i + 1 < len(tokens) and re.match(
+                r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i + 1]
+            ):
+                i += 2
+                continue
+            break
+        if i < len(tokens) and tokens[i].strip("'\"").startswith("$"):
+            return f"variable command expansion ({tokens[i]})"
+    return None
+
+
 def evaluate_command_safety(command: str, pool=None) -> Dict:
     """Evaluate potential danger of a shell command.
 
@@ -190,6 +212,14 @@ def evaluate_command_safety(command: str, pool=None) -> Dict:
     """
     if not command or not command.strip():
         return {"safe": True, "risk_level": "none"}
+
+    var_reason = variable_command_expansion(command)
+    if var_reason:
+        return {
+            "safe": False,
+            "risk_level": "critical",
+            "reason": f"Blocked: {var_reason}",
+        }
 
     # --- Phase 1: deterministic scan ---
     critical_reason = _scan_critical_patterns(command)
