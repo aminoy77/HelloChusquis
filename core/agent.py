@@ -200,6 +200,37 @@ def _build_tools_schema(plugins: list) -> list:
         {
             "type": "function",
             "function": {
+                "name": "computer_use",
+                "description": "Computer use: see the screen and control the mouse/keyboard via CuaDriver (needs Accessibility + Screen Recording TCC, already granted). Actions: health, capture (saves a PNG, returns path), windows, apps, screen_size, window_state (AX tree: elements with tokens/frames), click, double_click, right_click, type, key, drag, scroll, move_cursor, set_value, hotkey, launch_app, and run (atomic multi-step with steps + expect + observe — prefer run for click->type->verify in one call). Target by app/window/pid/role/name/x/y/element_token. No admin; uses ~/Applications/CuaDriver.app.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "health", "capture", "windows", "apps", "screen_size", "window_state", "click", "double_click", "right_click", "type", "key", "drag", "scroll", "move_cursor", "set_value", "hotkey", "launch_app", "run"]},
+                        "app": {"type": "string", "description": "App name or bundle id"},
+                        "window": {"type": "string", "description": "Window title substring"},
+                        "pid": {"type": "integer"},
+                        "window_id": {"type": "integer"},
+                        "role": {"type": "string", "description": "AX role to target (textfield, button, AXTextArea, ...)"},
+                        "name": {"type": "string", "description": "Element label/name to target"},
+                        "element_token": {"type": "string", "description": "Element token from a prior window_state"},
+                        "x": {"type": "integer"},
+                        "y": {"type": "integer"},
+                        "text": {"type": "string", "description": "Text to type (type) or query"},
+                        "key": {"type": "string", "description": "Key to press (return, tab, escape, letters, ...)"},
+                        "value": {"type": "string"},
+                        "path": {"type": "string", "description": "File path (capture output, etc.)"},
+                        "steps": {"type": "array", "description": "For run: ordered [{tool,args}] or [{tool: args}], optional wait_for/expect per step"},
+                        "observe": {"type": "object", "description": "For run: get_window_state args for the end diff (e.g. {})"},
+                        "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
+                        "timeout_ms": {"type": "integer"}
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "shell",
                 "description": "Execute a terminal command",
                 "parameters": {
@@ -1804,6 +1835,13 @@ class Agent:
 
             except Exception as exc:
                 return safe_tool_failure("Browser", exc)
+
+        if name == "computer_use":
+            try:
+                from tools.computer_use import ComputerUseTool
+                return ComputerUseTool().run(**args)
+            except Exception as exc:
+                return safe_tool_failure("Computer use", exc)
 
         if name == "web_fetch":
             result = self.web_fetch.run(**args)
