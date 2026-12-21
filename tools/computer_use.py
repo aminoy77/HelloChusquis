@@ -160,6 +160,51 @@ class ComputerUseTool(BaseTool):
                 t[k] = kwargs[k]
         return t
 
+    # -- desktop scope + window context -------------------------------------
+    _POINTER_TOOLS = ("click", "double_click", "right_click", "drag", "scroll")
+
+    @staticmethod
+    def _has_window_target(args: dict) -> bool:
+        return any(k in args for k in ("window_id", "element_token", "role", "name", "pid", "app", "window"))
+
+    def _pointer_scope(self, args: dict) -> dict:
+        """Desktop x/y coordinates need scope=desktop; element/window targets stay window-scoped."""
+        if "x" in args and "y" in args and not self._has_window_target(args):
+            args["scope"] = "desktop"
+        return args
+
+    def _with_step_scope(self, steps: list) -> list:
+        """Inject scope=desktop into pointer steps that use x/y (desktop coords)."""
+        out = []
+        for st in steps:
+            if isinstance(st, dict) and "tool" in st and "args" in st:
+                tool, args = st["tool"], dict(st["args"])
+                if tool in self._POINTER_TOOLS:
+                    args = self._pointer_scope(args)
+                out.append({"tool": tool, "args": args})
+            elif isinstance(st, dict):
+                tool = next(iter(st))
+                args = dict(st[tool]) if isinstance(st[tool], dict) else {}
+                if tool in self._POINTER_TOOLS:
+                    args = self._pointer_scope(args)
+                out.append({tool: args})
+            else:
+                out.append(st)
+        return out
+
+    def _frontmost_window(self) -> dict:
+        """pid/window_id of a frontmost on-screen window, for run_steps observe."""
+        data, _ = _call("list_windows")
+        wins = (data or {}).get("windows") if isinstance(data, dict) else data
+        if not wins:
+            return {}
+        if isinstance(wins, dict):
+            wins = [wins]
+        if not isinstance(wins, list) or not wins:
+            return {}
+        pick = next((w for w in wins if w.get("on_screen")), wins[0])
+        return {"pid": pick.get("pid"), "window_id": pick.get("window_id")}
+
     def _result(self, data: Any, status: str, tool: str, note: str = "") -> ToolResult:
         if not _ok(data, status):
             msg = note or (data if isinstance(data, str) else "driver error")
@@ -226,10 +271,16 @@ class ComputerUseTool(BaseTool):
             steps = kwargs.get("steps")
             if not steps:
                 return ToolResult(success=False, output="", error="run requires 'steps' (list of {tool,args} or {tool: args})")
+            steps = self._with_step_scope(steps)
             payload = dict(kwargs)
             payload["steps"] = steps
-            if "observe" not in payload:
-                payload["observe"] = {}
+            # run_steps requires observe.pid + observe.window_id; never inject an
+            # empty observe (driver rejects it) — default to the frontmost window.
+            observe = dict(payload.get("observe") or {})
+            win = self._frontmost_window()
+            for k, v in win.items():
+                observe.setdefault(k, v)
+            payload["observe"] = observe
             data, status = _call("run_steps", payload, timeout=kwargs.get("timeout_ms", 60000) / 1000.0 + 15)
             if not _ok(data, status):
                 return self._result(data, status, "run")
@@ -254,6 +305,8 @@ class ComputerUseTool(BaseTool):
         if action in primitive_map:
             tool = primitive_map[action]
             args = self._target(kwargs)
+            if tool in self._POINTER_TOOLS:
+                args = self._pointer_scope(args)
             if action in ("type", "type_text") and "text" not in args:
                 return ToolResult(success=False, output="", error="type requires 'text'")
             if action in ("key", "press_key") and "key" not in args:
