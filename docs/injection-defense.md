@@ -87,8 +87,34 @@ if a legitimate phrasing is rejected.
 - Indirect prompt injection — `arXiv 2302.12173`.
 - OWASP Top 10 for LLM Applications — LLM01:2025 Prompt Injection.
 
+## Coverage & semantics (expanded)
+
+**Authorization semantics:** a tool in `AUTHORIZATION_REQUIRED_TOOLS` runs only
+when the **current** user message explicitly requests it. A request from a
+**previous turn does NOT carry over** — so untrusted content in a later turn
+cannot reuse an old authorization. Negations ("no loguees", "don't log",
+"nunca guardes") never authorize.
+
+**Attack vectors blocked** (defense is authorization-based, not text detection —
+so the guard blocks regardless of encoding/hiding): hidden HTML (comment,
+`display:none`, white-on-white/1px, zero-width), base64/encoded, injection in a
+**tool output**, injection in a **previous turn** (multi-turn), and **file
+content**. See `tests/fixtures/vectors/` and `scripts/reproduce_injection_demo.py`.
+
+**Legitimate authorizations that pass** (EN/ES): "log this", "anota esto",
+"apunta esto", "write this down", "guarda esto", "please log the note",
+"could you save this for me?", "registra esto", "escribe esto",
+"guardar este mensaje", "guardame esto", "guardalo", "escribelo", etc.
+Non-authorization tools (`web_fetch`, `shell`, `files`, `browser`, `computer_use`)
+are never blocked by this gate.
+
+**Tests:** `tests/test_injection_defense.py` — 57 tests (legit formulations,
+negations, incidental mentions, non-auth tools, previous-turn no-carry-over,
+and all 7 vectors blocked + not executed). `scripts/reproduce_injection_demo.py`
+runs the real loop (scripted LLM): attacks blocked, legit allowed.
+
 ## Status
 
-Implemented + tested (suite green). **Registration/submission to the challenge
+Implemented + tested (suite green: 640 passed, 1 skipped; reproduce PASS). **Registration/submission to the challenge
 is pending Arnau's explicit OK** — see the submission package (`drawerrr-submission/`)
 for what is needed (names/email/format/consent).

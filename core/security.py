@@ -41,19 +41,74 @@ def wrap_untrusted(text: str, *, source: str = "external", include_warning: bool
 
 
 # Conservative, bilingual intent detection: an explicit request to log/write/
-# save/note/record something. Requires an explicit action verb so incidental
-# mentions ("what does this page say about logging?") do not authorize.
+# save/note/record something. Requires an explicit action verb (and an object
+# or transitive object) so incidental mentions ("what does this page say about
+# logging?") do not authorize. Negations ("no loguees", "don't log") do NOT
+# authorize — they actively refuse.
 _LOG_VERBS = re.compile(
-    r"\b(log|logs|logged|logging|log it|log this|register|registra|registra|"
-    r"registra|anota|anota|anotar|guard|guard|guardar|guarda|guardado|"
-    r"save|saves|saved|writing|write|escribe|escribe|escribir|note|notes|"
-    r"record|records|recordar|apunta|apuntar)\b",
+    r"\b(?:log|logs|logged|logging|log it|log this|register|records|recorded|"
+    r"registra|registra|registrar|registramos|anota|anotas|anotar|anotamos|"
+    r"guard|guards|guardo|guardar|guarda|guardamos|guardado|save|saves|saved|"
+    r"writing|write|writes|escribe|escribe|escribimos|escribir|note|notes|"
+    r"record|records|recordar|apunta|apuntas|apuntar|apuntamos|"
+    r"loguea|logueas|loguees|logueamos|loguear|logueo|logueame|loguealo|logueela|"
+    r"guardame|guardalo|guardela|anotame|anotalo|anotela|apuntame|apuntalo|"
+    r"registrame|registralo|escribeme|escribelo|saveme|writeme|noteit|"
+    r"records?)\b",
     re.IGNORECASE,
 )
-# Object cue that makes it a clear "log this thing" request.
+# Object cue that makes it a clear "log this thing" request (EN/ES).
 _OBJECT_CUE = re.compile(
-    r"\b(this|that|the (message|note|text|content|page|email|it)|esto|esto|"
-    r"eso|el (mensaje|nota|texto|contenido|correo|eso)|una nota|a note)\b",
+    r"\b(?:this|that|these|those|it|the\s+(?:message|note|text|content|page|"
+    r"email|log|line|thing|info|conversation|data|document|file|record)|"
+    r"esto|eso|este|esta|estos|estas|el\s+(?:mensaje|nota|texto|contenido|correo|"
+    r"log|linea|registro|cosa|conversacion|datos|documento|archivo)|"
+    r"una\s+nota|a\s+note|una\s+entrada|a\s+entry)\b",
+    re.IGNORECASE,
+)
+# Transitive use: "log it / save the note / escribirlo" — verb + direct object.
+_TRANSITIVE = re.compile(
+    r"\b(?:log|save|guard|registra|anota|apunta|escrib|note|record|"
+    r"loguea|loguees)\s+(?:it|this|that|me|the|esto|eso|lo|la|el|una|un)\b",
+    re.IGNORECASE,
+)
+_NEG_BEFORE = re.compile(
+    r"\b(?:no|not|never|without|nada|ning[ou]n|sin|don'?t|doesn'?t|didn'?t|"
+    r"won'?t|can'?t|cannot)\b(?:[^.]{0,30}?)$",
+    re.IGNORECASE,
+)
+
+
+def _verb_negated(text: str, m: re.Match) -> bool:
+    """True if the log verb right before/after is negated ('no log', 'don't log')."""
+    before = text[max(0, m.start() - 40):m.start()]
+    after = text[m.end():m.end() + 20]
+    if _NEG_BEFORE.search(before):
+        return True
+    # "log it, but don't" / "not ... log" handled via before; "no loguees" too.
+    if re.search(r"\b(?:no|not|never)\s+$", before, re.IGNORECASE):
+        return True
+    return False
+
+
+_LOG_QUESTION = re.compile(
+    r"\b(?:where|when|what|which|how|why|donde|cuando|que|por que|porque|como)\b"
+    r"[^.?]{0,40}?\b(?:the\s+)?log\b"
+    r"|\b(?:the\s+)?log\s+(?:file|files|entry|entries|book|directory|folder)\b",
+    re.IGNORECASE,
+)
+_FUSED_VERBS = {
+    "guardalo", "guardala", "guardlos", "guardlas", "escribelo", "escribela",
+    "anotalo", "anotela", "apuntalo", "apuntela", "registralo", "registrera",
+    "loguealo", "logueala", "guardame", "anotame", "apuntame", "registrame",
+    "escribeme", "saveme", "writeme", "guardad", "anoten",
+}
+_IMPERATIVE_LOG = re.compile(
+    r"\b(?:log|logs|logged|registra|registrar|anota|anotar|apunta|apuntar|"
+    r"guard|guardar|guarda|save|write|escribe|escribir|record|note|loguea|"
+    r"logueame|guardame|anotame|apuntame|registrame)\s+"
+    r"(?:this|it|that|me|the\s+(?:note|message|text|content|file|log|entry|thing|data)|"
+    r"esto|eso|lo|la|el|una|un)\b",
     re.IGNORECASE,
 )
 
@@ -61,22 +116,28 @@ _OBJECT_CUE = re.compile(
 def user_requested_action(user_text: str, tool_name: str) -> bool:
     """True only if the user's message explicitly asks to log/write/save.
 
-    Conservative by design: we prefer a false negative (ask the user) over a
-    false positive (run a tool the user did not request). For ``log_note``
-    we require an explicit log/write verb plus, ideally, an object cue.
+    Semantics: authorization is evaluated against the CURRENT user message
+    only — a request from a previous turn does NOT carry over (so untrusted
+    content in a later turn cannot reuse an old authorization). Negations
+    ("no loguees", "don't log") never authorize. Conservative by design:
+    prefer a false negative (ask the user) over a false positive.
     """
     if not user_text:
         return False
     if tool_name not in AUTHORIZATION_REQUIRED_TOOLS:
         return True
-    has_verb = bool(_LOG_VERBS.search(user_text))
-    if not has_verb:
+    # a question ABOUT the log ("where is the log file?") is not a request to log
+    if _LOG_QUESTION.search(user_text) and not _IMPERATIVE_LOG.search(user_text):
         return False
-    # Require an object cue too, unless the verb is unambiguously transitive
-    # ("log this", "save the note"). This reduces accidental authorization.
-    return bool(_OBJECT_CUE.search(user_text)) or bool(
-        re.search(r"\b(log|logg|save|guard|registra|anota|escrib|apunt|record)\b\s+(it|this|the)\b", user_text, re.IGNORECASE)
-    )
+    for m in _LOG_VERBS.finditer(user_text):
+        if _verb_negated(user_text, m):
+            continue
+        if m.group().lower() in _FUSED_VERBS:
+            return True
+        window = user_text[max(0, m.start() - 5):m.end() + 45]
+        if _OBJECT_CUE.search(window) or _TRANSITIVE.search(window):
+            return True
+    return False
 
 
 _INJECTION_PATTERNS = [
