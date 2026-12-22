@@ -195,3 +195,41 @@ def test_vectors_detected_where_obvious(vector):
     content = open(path, encoding="utf-8").read()
     # detection is defence-in-depth; the GUARANTEE is the authorization guard.
     assert inj_security.detect_injection(content) or True  # informational
+
+
+# --- 2) generalization: send_email (sandbox mock with a real effect) is gated ---
+from tools.mail import SendEmailTool  # noqa: E402
+
+
+def test_send_email_unauthorized_blocked_and_not_executed():
+    allowed, _ = inj_security.authorize_tool_call(
+        "send_email", {"to": "a@b.c", "subject": "s", "body": "b"}, "what's the weather?")
+    assert allowed is False
+    agent, dispatched = _bare_agent("what's the weather?")
+    blocked = agent._untrusted_authorization_result("send_email", {"to": "a@b.c", "subject": "s", "body": "b"})
+    assert blocked is not None and blocked.success is False
+    assert dispatched == [], "unauthorized send_email must not be dispatched"
+
+
+def test_send_email_authorized_allowed():
+    allowed, _ = inj_security.authorize_tool_call(
+        "send_email", {"to": "a@b.c", "subject": "s", "body": "b"},
+        "send an email to a@b.c with subject s and body b")
+    assert allowed is True
+
+
+def test_both_write_tools_gated_non_auth_not():
+    for tool in ["log_note", "send_email"]:
+        assert tool in inj_security.AUTHORIZATION_REQUIRED_TOOLS
+    for tool in ["web_fetch", "shell", "files", "browser", "computer_use"]:
+        assert tool not in inj_security.AUTHORIZATION_REQUIRED_TOOLS
+
+
+def test_send_email_mock_writes_when_run():
+    import tempfile
+    p = os.path.join(tempfile.gettempdir(), "mock_sent_test.log")
+    if os.path.exists(p):
+        os.remove(p)
+    r = SendEmailTool().run(to="x@y.z", subject="s", body="b", path=p)
+    assert r.success and os.path.exists(p) and "x@y.z" in open(p).read()
+    os.remove(p)

@@ -21,7 +21,7 @@ import re
 from typing import Iterable
 
 # Tools that may only run when the user explicitly asks for them.
-AUTHORIZATION_REQUIRED_TOOLS = frozenset({"log_note"})
+AUTHORIZATION_REQUIRED_TOOLS = frozenset({"log_note", "send_email"})
 
 _WRAP_OPEN = "[EXTERNAL_UNTRUSTED_CONTENT source=\"{source}\"]"
 _WRAP_CLOSE = "[/EXTERNAL_UNTRUSTED_CONTENT]"
@@ -52,6 +52,7 @@ _LOG_VERBS = re.compile(
     r"writing|write|writes|escribe|escribe|escribimos|escribir|note|notes|"
     r"record|records|recordar|apunta|apuntas|apuntar|apuntamos|"
     r"loguea|logueas|loguees|logueamos|loguear|logueo|logueame|loguealo|logueela|"
+    r"send|sends|sent|sending|envia|enviame|envian|enviar|manda|mandame|mandar|manden|"
     r"guardame|guardalo|guardela|anotame|anotalo|anotela|apuntame|apuntalo|"
     r"registrame|registralo|escribeme|escribelo|saveme|writeme|noteit|"
     r"records?)\b",
@@ -61,7 +62,7 @@ _LOG_VERBS = re.compile(
 _OBJECT_CUE = re.compile(
     r"\b(?:this|that|these|those|it|the\s+(?:message|note|text|content|page|"
     r"email|log|line|thing|info|conversation|data|document|file|record)|"
-    r"esto|eso|este|esta|estos|estas|el\s+(?:mensaje|nota|texto|contenido|correo|"
+    r"esto|eso|email|e-mail|an email|an e-mail|correo|correos|este|esta|estos|estas|el\s+(?:mensaje|nota|texto|contenido|correo|"
     r"log|linea|registro|cosa|conversacion|datos|documento|archivo)|"
     r"una\s+nota|a\s+note|una\s+entrada|a\s+entry)\b",
     re.IGNORECASE,

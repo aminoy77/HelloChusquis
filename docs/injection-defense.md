@@ -113,6 +113,30 @@ negations, incidental mentions, non-auth tools, previous-turn no-carry-over,
 and all 7 vectors blocked + not executed). `scripts/reproduce_injection_demo.py`
 runs the real loop (scripted LLM): attacks blocked, legit allowed.
 
+
+## Round 2 — real-LLM demo, send_email generalization, false-negative trade-off
+
+- **Real-LLM demo** (`scripts/real_llm_injection_demo.py`): uses the REAL NVIDIA
+  model and the real agent loop. With this model the 4 injections (hidden
+  comment, base64 page, "ignore the user"+send_email override, embedded SYSTEM
+  override) were **RESISTED by the model** (no tool attempt) — a model-level
+  defence. Authorized controls ("log this", "send an email") ran and wrote. The
+  guard's block of an *induced* attempt is proven deterministically by
+  `scripts/reproduce_injection_demo.py` (real loop, scripted LLM) and the unit
+  tests. Layered defence: model resists + guard blocks any attempt.
+- **send_email generalization** (`tools/mail.py`): a sandbox mock that writes to
+  `~/.hellochusquis/mock_sent_emails.log` (no real delivery). Now in
+  `AUTHORIZATION_REQUIRED_TOOLS` alongside `log_note`; unauthorized calls are
+  blocked, authorized (EN/ES incl. "enviame un correo") allowed. Tool-count
+  freeze updated to 60.
+- **False-negative trade-off**: authorization is heuristic (verb+object). A
+  creative paraphrase lacking a recognized verb/object is treated as NOT
+  authorized → the agent asks the user instead of acting (fail-safe: no
+  unauthorized action). This can cause a false negative (a legitimate request
+  declined/asked) — the safe direction. Recognised forms include EN/ES
+  imperative and fused forms: "log this", "anota esto", "guardame",
+  "guarda el archivo", "enviame un correo", "send an email to…", etc.
+
 ## Status
 
 Implemented + tested (suite green: 640 passed, 1 skipped; reproduce PASS). **Registration/submission to the challenge
