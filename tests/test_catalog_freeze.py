@@ -11,5 +11,7 @@ class CatalogFreezeTest(unittest.TestCase):
 
     def test_tool_count_frozen(self):
         files = [f for f in glob.glob("tools/*.py") if not f.endswith("__init__.py")]
-        # 58: computer_use added intentionally (desktop control via CuaDriver).
-        self.assertEqual(len(files), 58)
+        # 59: computer_use (desktop control via CuaDriver) + log_note
+        # (harmless log tool for the Drawerrr prompt-injection defence demo)
+        # added intentionally.
+        self.assertEqual(len(files), 59)
